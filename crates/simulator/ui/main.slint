@@ -1821,9 +1821,11 @@ component MediaPlayer inherits Rectangle {
     private property <bool> wide: root.width >= 1000px && root.width > root.height;
     private property <length> margin: root.wide ? 40px : 32px;
     private property <length> cover-size: root.wide ? min(520px, root.width * 0.40625, root.height - 280px)
-        : min(480px, root.width - 128px, max(160px, root.height - 800px));
+        : min(560px, root.width - 96px, max(240px, root.height * 0.42));
     private property <length> info-width: root.wide ? root.width - 2 * root.margin - root.cover-size - 64px : min(640px, root.width - 2 * root.margin);
-    private property <length> content-min: root.wide ? 544px : root.cover-size + 32px + 504px;
+    private property <length> content-min: root.wide ? max(544px, root.cover-size + 24px) : root.cover-size + 512px;
+    private property <bool> empty-playback: root.title == ""
+        && root.data.state != "playing" && root.data.state != "paused" && root.data.state != "buffering";
     private property <bool> keyboard: false;
     private property <string> search-text;
     private property <bool> queue-menu: false;
@@ -1835,7 +1837,6 @@ component MediaPlayer inherits Rectangle {
         triggered => { root.query-busy = false; root.query-expired = true; }
     }
     background: Palette.page;
-    TouchArea { clicked => { } }
     pure function clock(seconds: float) -> string {
         return Math.floor(max(0, seconds) / 60) + ":" + (Math.mod(Math.floor(max(0, seconds)), 60) < 10 ? "0" : "") + Math.mod(Math.floor(max(0, seconds)), 60);
     }
@@ -1874,7 +1875,7 @@ component MediaPlayer inherits Rectangle {
         content-width: self.width; content-height: max(self.height, root.content-min);
         Rectangle {
             x: root.wide ? 0px : (parent.width - root.cover-size) / 2;
-            y: root.wide ? (root.content-min - root.cover-size) / 2 : 0px;
+            y: root.wide ? (root.content-min - root.cover-size) / 2 : 24px;
             width: root.cover-size; height: self.width; border-radius: 20px;
             background: Palette.surface-alt; clip: true;
             if root.artwork.width > 0: Image { source: root.artwork; width: parent.width; height: parent.height; image-fit: contain; }
@@ -1903,15 +1904,17 @@ component MediaPlayer inherits Rectangle {
         }
         info := Rectangle {
             x: root.wide ? root.cover-size + 64px : (parent.width - root.info-width) / 2;
-            y: root.wide ? (root.content-min - self.height) / 2 : root.cover-size + 32px;
-            width: root.info-width; height: root.wide ? 496px : 504px;
+            y: root.wide ? (root.content-min - self.height) / 2 : root.cover-size + 48px;
+            width: root.info-width; height: 464px;
             Rectangle {
-                x: 0px; y: 0px; width: parent.width; height: 216px; clip: true;
+                x: 0px; y: 0px; width: parent.width; height: 200px; clip: true;
                 Text { x: 0px; y: 0px; width: parent.width; height: 24px; text: root.data.status; font-size: 18px; color: Palette.accent; overflow: elide; }
                 track-title := Text {
                     x: 0px; y: 32px; width: parent.width;
                     height: min(self.preferred-height, root.wide ? 100px : 92px);
-                    text: root.title != "" ? root.title : root.data.state == "off" ? (root.german ? "Bereit für Musik" : "Ready for music") : (root.german ? "Keine Titelinformation" : "No track information");
+                    text: root.title != "" ? root.title : root.empty-playback
+                        ? (root.german ? "Keine Wiedergabe" : "Nothing playing")
+                        : (root.german ? "Keine Titelinformation" : "No track information");
                     font-size: root.wide ? 42px : 38px; font-weight: 600; color: Palette.text;
                     wrap: word-wrap; overflow: elide;
                 }
@@ -1919,7 +1922,7 @@ component MediaPlayer inherits Rectangle {
                 if root.album != "": Text { x: 0px; y: track-title.y + track-title.height + (root.artist != "" ? 52px : 8px); width: parent.width; height: 28px; text: root.album; font-size: 20px; color: Palette.muted; overflow: elide; }
             }
             if root.data.duration > 0 && root.data.position-known: Rectangle {
-                x: 0px; y: 232px; height: 72px; width: parent.width;
+                x: 0px; y: 208px; height: 64px; width: parent.width;
                 seek := PlayerSlider {
                     x: 0px; y: 0px;
                     width: parent.width; value: root.position; maximum: root.data.duration;
@@ -1930,11 +1933,12 @@ component MediaPlayer inherits Rectangle {
                 Text { x: 0px; y: 48px; text: root.clock(seek.shown); font-size: 18px; color: Palette.muted; }
                 Text { x: 0px; y: 48px; width: parent.width; text: "−" + root.clock(root.data.duration - seek.shown); horizontal-alignment: right; font-size: 18px; color: Palette.muted; }
             }
-            Rectangle {
-                y: 320px; height: 104px; width: min(440px, parent.width); x: (parent.width - self.width) / 2;
+            if !root.empty-playback: Rectangle {
+                y: 288px; height: 104px; width: min(456px, parent.width); x: (parent.width - self.width) / 2;
                 PlayerButton {
                     x: 0px; y: 24px; visible: parent.width >= 440px && root.data.shuffle.key != "";
                     icon: Icons.control("shuffle"); label: root.data.shuffle.label;
+                    surface: true;
                     selected: root.data.shuffle.value == "true";
                     enabled: root.allowed && root.data.shuffle.enabled;
                     clicked => { root.send(root.data.shuffle, root.data.shuffle.value == "true" ? "false" : "true"); }
@@ -1942,6 +1946,7 @@ component MediaPlayer inherits Rectangle {
                 PlayerButton {
                     x: (parent.width - 104px) / 2 - 88px; y: 20px; width: 64px; height: 64px;
                     visible: root.data.previous.key != ""; icon: Icons.control("previous"); icon-size: 32px;
+                    surface: true;
                     label: root.data.previous.label; enabled: root.allowed && root.data.previous.enabled;
                     clicked => { root.send(root.data.previous, "null"); }
                 }
@@ -1954,20 +1959,40 @@ component MediaPlayer inherits Rectangle {
                 PlayerButton {
                     x: (parent.width + 104px) / 2 + 24px; y: 20px; width: 64px; height: 64px;
                     visible: root.data.next.key != ""; icon: Icons.control("next"); icon-size: 32px;
+                    surface: true;
                     label: root.data.next.label; enabled: root.allowed && root.data.next.enabled;
                     clicked => { root.send(root.data.next, "null"); }
                 }
                 PlayerButton {
                     x: parent.width - 56px; y: 24px; visible: parent.width >= 440px && root.data.repeat.key != "";
                     icon: Icons.control("repeat"); label: root.data.repeat.label + " · " + root.data.repeat.value;
+                    surface: true;
                     selected: root.data.repeat.value == "all" || root.data.repeat.value == "one";
                     enabled: root.allowed && root.data.repeat.enabled;
                     clicked => { root.send(root.data.repeat, root.data.repeat.value == "off" ? "all" : root.data.repeat.value == "all" ? "one" : "off"); }
                     if root.data.repeat.value == "one": Text { text: "1"; x: 40px; y: 2px; color: Palette.page; font-size: 16px; }
                 }
             }
-            Rectangle {
-                x: 0px; y: 440px; width: parent.width; height: 56px;
+            if root.empty-playback: HorizontalLayout {
+                x: 0px; y: 288px; width: parent.width; height: 64px; spacing: 16px;
+                if root.data.primary.key != "": ActionButton {
+                    height: parent.height; primary: true;
+                    label: root.data.primary.label; icon: Icons.control(root.data.primary.icon-key);
+                    enabled: root.allowed && root.data.primary.enabled;
+                    clicked => { root.send(root.data.primary, "null"); }
+                }
+                if root.can-browse || root.data.can-search: ActionButton {
+                    height: parent.height;
+                    label: root.german ? "Mediathek öffnen" : "Open library";
+                    icon: Icons.control("browse"); enabled: root.allowed;
+                    clicked => {
+                        root.open-section("library");
+                        if root.can-browse && root.results.length == 0 { root.navigate("library_root", "{}", ""); }
+                    }
+                }
+            }
+            if !root.empty-playback: Rectangle {
+                x: 0px; y: 408px; width: parent.width; height: 56px;
                 PlayerButton {
                     x: 0px; y: 0px;
                     visible: root.data.mute.key != ""; surface: true;

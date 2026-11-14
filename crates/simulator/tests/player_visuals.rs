@@ -82,12 +82,23 @@ fn player(state_name: &str) -> EntityTile {
         "shuffle": false,
         "repeat": "all",
     });
-    let attributes = attributes
+    let mut attributes = attributes
         .as_object()
         .expect("fixture attributes are an object")
         .iter()
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect::<BTreeMap<_, _>>();
+    if state_name == "off" {
+        for key in [
+            "media_title",
+            "media_artist",
+            "media_album_name",
+            "media_position",
+            "media_duration",
+        ] {
+            attributes.remove(key);
+        }
+    }
     EntityTile {
         entity_id: entity_id.clone(),
         name: "Studio speakers".to_owned(),
@@ -451,10 +462,10 @@ fn pointer_interactions(ui: &MainWindow, window: &MinimalSoftwareWindow, artwork
     });
 
     let _ = render(ui, window, 800, 1280);
-    click_at(ui, 400.0, 1012.0); // Primary pause button.
-    click_at(ui, 108.0, 1108.0); // Mute toggle.
-    click_at(ui, 400.0, 1108.0); // Volume slider, 50 percent.
-    click_at(ui, 400.0, 900.0); // Seek slider, midpoint of the known duration.
+    click_at(ui, 400.0, 1052.0); // Primary pause button.
+    click_at(ui, 108.0, 1150.0); // Mute toggle.
+    click_at(ui, 400.0, 1150.0); // Volume slider, 50 percent.
+    click_at(ui, 400.0, 946.0); // Seek slider, midpoint of the known duration.
     let emitted = emitted.borrow();
     assert_eq!(emitted.len(), 4, "all four pointer actions should emit");
     assert_eq!(emitted[0].0, "media_pause");
@@ -489,13 +500,40 @@ fn pointer_interactions(ui: &MainWindow, window: &MinimalSoftwareWindow, artwork
     ])));
     ui.invoke_media_navigate("library_root".into(), "{}".into(), "".into());
     ui.invoke_media_navigate("library_back".into(), "".into(), "".into());
-    let navigations = navigations.borrow();
-    assert_eq!(navigations.len(), 2);
+    let navigation_events = navigations.borrow();
+    assert_eq!(navigation_events.len(), 2);
     assert_eq!(
-        navigations[0],
+        navigation_events[0],
         ("library_root".into(), "{}".into(), String::new())
     );
-    assert_eq!(navigations[1].0, "library_back");
+    assert_eq!(navigation_events[1].0, "library_back");
+    drop(navigation_events);
+
+    // An idle player must expose real, labelled actions instead of an isolated power glyph.
+    let off = player("off");
+    let off_actions = Rc::new(RefCell::new(Vec::<String>::new()));
+    let off_actions_by_callback = Rc::clone(&off_actions);
+    let off_for_callback = off.clone();
+    ui.on_detail_action(move |entity_id, ui_key, raw_argument| {
+        assert_eq!(entity_id.as_str(), off_for_callback.entity_id);
+        let mapped =
+            control_adapter::action(&off_for_callback, ui_key.as_str(), raw_argument.as_str())
+                .expect("off-player action maps to a supported detail action");
+        let DetailAction::Entity { key, .. } = mapped else {
+            panic!("off-player controls must emit entity actions");
+        };
+        off_actions_by_callback.borrow_mut().push(key);
+    });
+    navigations.borrow_mut().clear();
+    install_player(ui, &off, artwork);
+    let _ = render(ui, window, 800, 1280);
+    click_at(ui, 236.0, 1034.0); // Labelled power action.
+    click_at(ui, 564.0, 1034.0); // Labelled library action.
+    assert_eq!(off_actions.borrow().as_slice(), ["media_power_on"]);
+    assert_eq!(
+        navigations.borrow().as_slice(),
+        [("library_root".into(), "{}".into(), String::new())]
+    );
 }
 
 fn different_pixels(first: &[Rgb565Pixel], second: &[Rgb565Pixel]) -> usize {
@@ -513,23 +551,23 @@ fn pixel_at(pixels: &[Rgb565Pixel], width: u32, x: u32, y: u32) -> Rgb565Pixel {
 
 fn assert_landscape_progress_rail(pixels: &[Rgb565Pixel]) {
     assert_eq!(
-        pixel_at(pixels, 1280, 628, 412),
-        pixel_at(pixels, 1280, 650, 412),
+        pixel_at(pixels, 1280, 628, 400),
+        pixel_at(pixels, 1280, 650, 400),
         "the progress fill must start at the left edge of its track"
     );
     assert_ne!(
-        pixel_at(pixels, 1280, 623, 412),
-        pixel_at(pixels, 1280, 628, 412),
+        pixel_at(pixels, 1280, 623, 400),
+        pixel_at(pixels, 1280, 628, 400),
         "the progress track must begin at x=624"
     );
     assert_ne!(
-        pixel_at(pixels, 1280, 650, 412),
-        pixel_at(pixels, 1280, 850, 412),
+        pixel_at(pixels, 1280, 650, 400),
+        pixel_at(pixels, 1280, 850, 400),
         "the known position must fill only the left part of the track"
     );
     assert_eq!(
-        pixel_at(pixels, 1280, 850, 412),
-        pixel_at(pixels, 1280, 1235, 412),
+        pixel_at(pixels, 1280, 850, 400),
+        pixel_at(pixels, 1280, 1235, 400),
         "the unfilled rail must reach the right edge at x=1240"
     );
 }
