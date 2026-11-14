@@ -2,7 +2,7 @@
 
 #![allow(clippy::redundant_pub_crate)] // The P4 frontend calls this shared module from its sibling main module.
 
-use super::{ControlItem, InputItem, MainWindow, PlayerData, ResultItem};
+use super::{ClimateData, ControlItem, InputItem, MainWindow, PlayerData, ResultItem};
 use njorun_app_core::controls::{self, ControlKind, ControlSpec, InputKind};
 use njorun_app_core::{DetailAction, EntityTile};
 use serde_json::{Map, Value};
@@ -10,6 +10,206 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 const MAX_MEDIA_BROWSE_DEPTH: usize = 32;
 const MAX_RESPONSE_ROWS: usize = 200;
+
+fn attribute<'a>(tile: &'a EntityTile, key: &str) -> Option<&'a Value> {
+    tile.state.as_ref()?.attributes.get(key)
+}
+
+fn numeric_attribute(tile: &EntityTile, key: &str) -> Option<f64> {
+    attribute(tile, key)?
+        .as_f64()
+        .filter(|value| value.is_finite())
+}
+
+fn text_attribute(tile: &EntityTile, key: &str) -> String {
+    attribute(tile, key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn decimal(value: f64, step: f64, german: bool) -> String {
+    let precision = if step.fract().abs() < f64::EPSILON {
+        0
+    } else if (step * 10.0).fract().abs() < f64::EPSILON {
+        1
+    } else {
+        2
+    };
+    let value = format!("{value:.precision$}");
+    if german {
+        value.replace('.', ",")
+    } else {
+        value
+    }
+}
+
+fn climate_action(value: &str, german: bool) -> String {
+    match (value, german) {
+        ("heating", true) => "Heizt",
+        ("cooling", true) => "Kühlt",
+        ("drying", true) => "Entfeuchtet",
+        ("fan", true) => "Lüftet",
+        ("idle", true) => "Leerlauf",
+        ("off", true) => "Aus",
+        ("heat", true) => "Heizen",
+        ("cool", true) => "Kühlen",
+        ("heat_cool", true) => "Heizen/Kühlen",
+        ("dry", true) => "Entfeuchten",
+        ("fan_only", true) => "Lüften",
+        ("heating", false) => "Heating",
+        ("cooling", false) => "Cooling",
+        ("drying", false) => "Drying",
+        ("fan", false) => "Fan",
+        ("idle", false) => "Idle",
+        ("off", false) => "Off",
+        ("heat", false) => "Heat",
+        ("cool", false) => "Cool",
+        ("heat_cool", false) => "Heat/Cool",
+        ("dry", false) => "Dry",
+        ("fan_only", false) => "Fan only",
+        (other, _) => other,
+    }
+    .replace('_', " ")
+}
+
+/// Bounded thermostat presentation shared by the simulator and embedded frontend.
+#[allow(clippy::cast_possible_truncation)] // Slint exposes float properties as f32.
+pub(crate) fn climate_data(tile: &EntityTile, german: bool) -> ClimateData {
+    if tile.domain != njorun_app_core::EntityDomain::Climate {
+        return ClimateData::default();
+    }
+    let minimum = numeric_attribute(tile, "min_temp").unwrap_or(7.0);
+    let maximum = numeric_attribute(tile, "max_temp").unwrap_or(35.0);
+    let step = numeric_attribute(tile, "target_temp_step")
+        .or_else(|| numeric_attribute(tile, "precision"))
+        .unwrap_or(0.5)
+        .abs()
+        .max(0.1);
+    let unit = text_attribute(tile, "temperature_unit");
+    let unit = if unit.is_empty() {
+        "°".to_owned()
+    } else {
+        unit
+    };
+    let current = numeric_attribute(tile, "current_temperature");
+    let target = numeric_attribute(tile, "temperature");
+    let low = numeric_attribute(tile, "target_temp_low");
+    let high = numeric_attribute(tile, "target_temp_high");
+    let range = low.is_some() && high.is_some();
+    let target_text = if let (Some(low), Some(high)) = (low, high) {
+        format!(
+            "{}–{} {unit}",
+            decimal(low, step, german),
+            decimal(high, step, german)
+        )
+    } else {
+        target
+            .map(|value| format!("{} {unit}", decimal(value, step, german)))
+            .unwrap_or_default()
+    };
+    let controls = controls::for_entity(tile, german);
+    let set_temperature = controls
+        .iter()
+        .find(|control| control.key == "set_temperature");
+    let can_adjust = !range
+        && target.is_some()
+        && set_temperature.is_some_and(|control| control.enabled)
+        && tile.is_available()
+        && !tile.is_stale
+        && tile.command_enabled;
+    let can_adjust_range = range
+        && controls
+            .iter()
+            .any(|control| control.key == "set_temperature_range" && control.enabled)
+        && tile.is_available()
+        && !tile.is_stale
+        && tile.command_enabled;
+    let mode = tile
+        .state
+        .as_ref()
+        .map(|state| climate_action(&state.state, german))
+        .unwrap_or_default();
+    let action = text_attribute(tile, "hvac_action");
+    let action = if action.is_empty() {
+        mode.clone()
+    } else {
+        climate_action(&action, german)
+    };
+    let humidity = numeric_attribute(tile, "current_humidity")
+        .map(|value| format!("{}%", decimal(value, 1.0, german)))
+        .unwrap_or_default();
+    ClimateData {
+        current: current
+            .map(|value| format!("{} {unit}", decimal(value, 0.1, german)))
+            .unwrap_or_default()
+            .into(),
+        current_known: current.is_some(),
+        target: target_text.into(),
+        target_known: target.is_some() || range,
+        target_value: target.unwrap_or(minimum) as f32,
+        range,
+        low_value: low.unwrap_or(minimum) as f32,
+        high_value: high.unwrap_or(maximum) as f32,
+        minimum: minimum as f32,
+        maximum: maximum as f32,
+        step: step as f32,
+        unit: unit.into(),
+        action: action.into(),
+        mode: mode.into(),
+        preset: text_attribute(tile, "preset_mode").into(),
+        humidity: humidity.into(),
+        can_adjust,
+        can_adjust_range,
+    }
+}
+
+pub(crate) fn media_metadata(tile: &EntityTile) -> (String, String) {
+    if tile.domain != njorun_app_core::EntityDomain::MediaPlayer {
+        return (String::new(), String::new());
+    }
+    (
+        text_attribute(tile, "media_title"),
+        text_attribute(tile, "media_artist"),
+    )
+}
+
+pub(crate) fn entity_category(tile: &EntityTile) -> &'static str {
+    use njorun_app_core::EntityDomain;
+    match tile.domain {
+        EntityDomain::Light => "lighting",
+        EntityDomain::MediaPlayer => "media",
+        EntityDomain::Climate
+        | EntityDomain::Humidifier
+        | EntityDomain::Fan
+        | EntityDomain::AirQuality
+        | EntityDomain::Weather => "climate",
+        EntityDomain::Sensor
+            if attribute(tile, "device_class")
+                .and_then(Value::as_str)
+                .is_some_and(|class| {
+                    matches!(
+                        class,
+                        "temperature"
+                            | "humidity"
+                            | "carbon_dioxide"
+                            | "carbon_monoxide"
+                            | "volatile_organic_compounds"
+                            | "volatile_organic_compounds_parts"
+                            | "pm1"
+                            | "pm10"
+                            | "pm25"
+                            | "pressure"
+                            | "atmospheric_pressure"
+                            | "aqi"
+                    )
+                }) =>
+        {
+            "climate"
+        }
+        _ => "other",
+    }
+}
 
 fn value_text(value: &Value) -> String {
     match value {
@@ -118,6 +318,10 @@ pub(crate) fn render(ui: &MainWindow, tile: Option<&EntityTile>, german: bool) {
             )
     });
     ui.set_controls_available(enabled);
+    ui.set_climate_data(
+        tile.map(|tile| climate_data(tile, german))
+            .unwrap_or_default(),
+    );
     ui.set_media_can_play(tile.is_some_and(|tile| {
         tile.domain == njorun_app_core::EntityDomain::MediaPlayer && controls::feature(tile, 512)
     }));

@@ -70,7 +70,7 @@ fixtures and screenshots qualify the new interface behavior.
 1. **Settings and migration.** Add per-mode palette, contrast and motion settings, retain the
    legacy field, validate values, and pin old/new settings fixtures on the Rust and Home Assistant
    sides.
-2. **Shared palette system.** Add the four palette families and contrast tokens, bind the active
+2. **Shared palette system.** Add the five palette families and contrast tokens, bind the active
    preferences to the main and commissioning windows, and use the shared tokens across surfaces.
 3. **Dashboard identity.** Bind curated room icons and locally configured room/entity names with
    stable-ID lookup and safe fallbacks.
@@ -78,7 +78,7 @@ fixtures and screenshots qualify the new interface behavior.
    tile, and qualify controls, scenes, statuses, measurements, unavailable states and stale states
    through the real pointer path.
 5. **Native visual qualification.** Render all existing dashboard and setup states on each
-   supported display and orientation. Render the four palette families with both modes, both
+   supported display and orientation. Render the five palette families with both modes, both
    contrast settings and both motion settings on representative portrait and landscape displays.
    Include 75%, 150% and 200% scale fixtures and existing domain detail fixtures, writing PNGs
    incrementally.

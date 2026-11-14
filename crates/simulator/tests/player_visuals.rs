@@ -47,7 +47,7 @@ slint::slint! {
 mod control_adapter;
 
 const ALL_FEATURES: u64 = (1 << 23) - 1;
-const PALETTES: [&str; 4] = ["njorun", "graphite", "warm", "porcelain"];
+const PALETTES: [&str; 5] = ["njorun", "graphite", "warm", "orange", "porcelain"];
 const SIZES: [(&str, u32, u32); 2] = [("portrait", 800, 1280), ("landscape", 1280, 800)];
 
 struct TestPlatform {

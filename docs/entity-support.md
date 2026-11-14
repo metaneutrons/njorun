@@ -76,7 +76,7 @@ library result or waiting for a query. Source and sound mode use expandable choi
 repeat cycles through off, all and one. Room grouping lists the available players by name.
 Saved-playlist editing and a universal queue list are not part of HA's generic interface.
 
-The player uses the four shared color families in light/dark and increased-contrast modes.
+The player uses the five shared color families in light/dark and increased-contrast modes.
 Appearance and UI scale remain managed in HA. Unknown volume, mute, shuffle and repeat
 values stay unknown; seeking is shown only with a known positive duration and position.
 

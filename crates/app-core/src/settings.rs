@@ -382,11 +382,18 @@ impl Settings {
             && (MIN_UI_SCALE..=MAX_UI_SCALE).contains(&self.ui_scale)
             && (10..=86400).contains(&self.idle_timeout)
             && ["automatic", "light", "dark"].contains(&self.theme.as_str())
-            && ["njorun", "graphite", "warm", "high_contrast", "porcelain"]
-                .contains(&self.color_scheme.as_str())
-            && ["njorun", "graphite", "warm", "porcelain"]
+            && [
+                "njorun",
+                "graphite",
+                "warm",
+                "orange",
+                "high_contrast",
+                "porcelain",
+            ]
+            .contains(&self.color_scheme.as_str())
+            && ["njorun", "graphite", "warm", "orange", "porcelain"]
                 .contains(&self.light_color_scheme.as_str())
-            && ["njorun", "graphite", "warm", "porcelain"]
+            && ["njorun", "graphite", "warm", "orange", "porcelain"]
                 .contains(&self.dark_color_scheme.as_str())
             && ["en", "de"].contains(&self.language.as_str())
             && ["display_off", "clock", "disabled"].contains(&self.screensaver.as_str())

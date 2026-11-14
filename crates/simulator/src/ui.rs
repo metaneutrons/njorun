@@ -28,8 +28,8 @@ mod generated {
 }
 
 use generated::{
-    ActionItem, ControlItem, DetailsItem, EntityIcon, InputItem, MainWindow, PlayerData,
-    ResultItem, RoomItem, TileItem,
+    ActionItem, ClimateData, ControlItem, DetailsItem, EntityIcon, InputItem, MainWindow,
+    PlayerData, ResultItem, RoomItem, TileItem,
 };
 
 #[path = "control_adapter.rs"]
@@ -962,6 +962,21 @@ fn render(ui: &MainWindow, state: &ViewState) {
         .flat_map(|room| &room.entities)
         .map(|tile| tile_item(tile, german, &state.settings.settings))
         .collect();
+    let lighting_tiles = tiles
+        .iter()
+        .filter(|tile| tile.category == "lighting")
+        .cloned()
+        .collect();
+    let climate_tiles = tiles
+        .iter()
+        .filter(|tile| tile.category == "climate")
+        .cloned()
+        .collect();
+    let media_tiles = tiles
+        .iter()
+        .filter(|tile| tile.category == "media")
+        .cloned()
+        .collect();
     let favorites: Vec<_> = state
         .settings
         .settings
@@ -979,6 +994,24 @@ fn render(ui: &MainWindow, state: &ViewState) {
         tiles,
         |a, b| a.entity_id == b.entity_id,
         |model| ui.set_tiles(model),
+    );
+    sync_card_rows(
+        &ui.get_lighting_tiles(),
+        lighting_tiles,
+        |a, b| a.entity_id == b.entity_id,
+        |model| ui.set_lighting_tiles(model),
+    );
+    sync_card_rows(
+        &ui.get_climate_tiles(),
+        climate_tiles,
+        |a, b| a.entity_id == b.entity_id,
+        |model| ui.set_climate_tiles(model),
+    );
+    sync_card_rows(
+        &ui.get_media_tiles(),
+        media_tiles,
+        |a, b| a.entity_id == b.entity_id,
+        |model| ui.set_media_tiles(model),
     );
     sync_card_rows(
         &ui.get_favorites(),
@@ -1123,8 +1156,10 @@ fn tile_item(
         feedback,
         Some(ActionFeedback::Rejected { .. } | ActionFeedback::Unconfirmed { .. })
     );
+    let (media_title, media_artist) = control_adapter::media_metadata(tile);
     TileItem {
         kind: tile_kind(tile).into(),
+        category: control_adapter::entity_category(tile).into(),
         action_enabled: tile.can_primary_action()
             && (tile.domain != njorun_app_core::EntityDomain::MediaPlayer
                 || njorun_app_core::media::controls(tile, german)
@@ -1142,6 +1177,9 @@ fn tile_item(
         unavailable: !tile.is_available(),
         stale: tile.is_stale,
         command_enabled: tile.command_enabled,
+        climate: control_adapter::climate_data(tile, german),
+        media_title: media_title.into(),
+        media_artist: media_artist.into(),
     }
 }
 
@@ -1159,6 +1197,7 @@ const fn tile_kind(tile: &EntityTile) -> &'static str {
         | EntityDomain::Button
         | EntityDomain::InputButton => "scene",
         EntityDomain::Sensor => "measurement",
+        EntityDomain::Climate => "climate",
         EntityDomain::MediaPlayer => "media",
         _ => "status",
     }
@@ -1211,7 +1250,11 @@ fn detail_item(state: &ViewState, german: bool) -> DetailsItem {
         unavailable: !tile.is_available(),
         can_toggle: tile.domain.tap_behavior() == TapBehavior::Toggle,
         controls_enabled: tile.command_enabled,
-        control: view.control.into(),
+        control: if tile.domain == njorun_app_core::EntityDomain::Climate {
+            "climate".into()
+        } else {
+            view.control.into()
+        },
         slider_action: slider.action.into(),
         slider_min: slider.min as f32,
         slider_max: slider.max as f32,

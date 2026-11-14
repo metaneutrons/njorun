@@ -48,9 +48,9 @@ DEFAULTS = {
 CHOICES = {
     "orientation": ("portrait", "landscape", "portrait_flipped", "landscape_flipped"),
     "theme": ("automatic", "light", "dark"),
-    "color_scheme": ("njorun", "graphite", "warm", "porcelain", "high_contrast"),
-    "light_color_scheme": ("njorun", "graphite", "warm", "porcelain"),
-    "dark_color_scheme": ("njorun", "graphite", "warm", "porcelain"),
+    "color_scheme": ("njorun", "graphite", "warm", "orange", "porcelain", "high_contrast"),
+    "light_color_scheme": ("njorun", "graphite", "warm", "orange", "porcelain"),
+    "dark_color_scheme": ("njorun", "graphite", "warm", "orange", "porcelain"),
     "language": ("en", "de"),
     "screensaver": ("display_off", "clock", "disabled"),
     "home_view": ("rooms", "favorites", "mixed"),

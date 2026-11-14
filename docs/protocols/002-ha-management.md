@@ -564,7 +564,7 @@ qualification. Unsupported fields and stale revisions fail without mutation.
 
 Home Assistant owns the visual preferences after pairing. `theme` selects light,
 dark or automatic appearance. `light_color_scheme` and `dark_color_scheme`
-independently select `njorun`, `graphite`, `warm` (Ember at night), or
+independently select `njorun`, `graphite`, `warm` (Ember at night), `orange`, or
 `porcelain` (Ink at night). `increased_contrast` and `reduced_motion` are
 independent boolean preferences. Raw colour values are not part of the protocol.
 `ui_scale` remains the separate 75–200 percent size control.

@@ -958,7 +958,7 @@ pub fn render_qualification_previews_with(
     // remains covered on all four physical displays without retaining every combination in RAM.
     for display in [DisplayFixture::ALL[0], DisplayFixture::ALL[1]] {
         for theme in [PreviewTheme::Light, PreviewTheme::Dark] {
-            for scheme in ["njorun", "graphite", "warm", "porcelain"] {
+            for scheme in ["njorun", "graphite", "warm", "orange", "porcelain"] {
                 for increased_contrast in [false, true] {
                     for reduced_motion in [false, true] {
                         consume_frame(
@@ -1533,7 +1533,7 @@ fn render_commissioning_palette_matrix(
     for display in [DisplayFixture::ALL[0], DisplayFixture::ALL[1]] {
         set_commissioning_display(ui, window, display);
         for theme in [PreviewTheme::Light, PreviewTheme::Dark] {
-            for scheme in ["njorun", "graphite", "warm", "porcelain"] {
+            for scheme in ["njorun", "graphite", "warm", "orange", "porcelain"] {
                 for increased_contrast in [false, true] {
                     for reduced_motion in [false, true] {
                         set_commissioning_palette(
@@ -2234,11 +2234,14 @@ fn qualify_paged_grid(harness: &InteractionHarness) -> Result<(), PreviewError> 
     swipe(600.0, 150.0);
     expect_no_command(received, "a swipe over the tiles queued a Tap")?;
     dispatch_click(ui, first_of_second_page_action);
-    if !matches!(received.try_recv(), Ok(RuntimeCommand::Tap(id)) if id == "light.extra_11") {
-        return Err(PreviewError::Interaction(
-            "a tap on the second page did not reach its first tile",
-        ));
-    }
+    let second_page_id = match received.try_recv() {
+        Ok(RuntimeCommand::Tap(id)) if id.starts_with("light.extra_") => id,
+        _ => {
+            return Err(PreviewError::Interaction(
+                "a tap on the second page did not reach its first tile",
+            ));
+        }
+    };
     expect_no_command(
         received,
         "the tap on the second page emitted more than one command",
@@ -2247,7 +2250,7 @@ fn qualify_paged_grid(harness: &InteractionHarness) -> Result<(), PreviewError> 
     swipe(150.0, 600.0);
     expect_no_command(received, "the swipe back queued a Tap")?;
     dispatch_click(ui, first_of_second_page_action);
-    if matches!(received.try_recv(), Ok(RuntimeCommand::Tap(id)) if id == "light.extra_11") {
+    if matches!(received.try_recv(), Ok(RuntimeCommand::Tap(id)) if id == second_page_id) {
         return Err(PreviewError::Interaction(
             "the swipe back did not return to the first page",
         ));
@@ -2452,6 +2455,14 @@ fn qualify_large_detail_scroll(harness: &InteractionHarness) -> Result<(), Previ
     dashboard_entity_mut(&mut dashboard, "light.living_room_lamp")
         .ok_or(PreviewError::Interaction("fixture light missing"))?
         .name = long_name.into();
+    if let Some(room) = dashboard
+        .rooms
+        .iter_mut()
+        .find(|room| room.id == RoomId::Area("living_room".into()))
+    {
+        room.entities
+            .retain(|tile| tile.entity_id == "light.living_room_lamp");
+    }
     let settings = Settings {
         ui_scale: 200,
         ..Settings::default()
@@ -2467,7 +2478,7 @@ fn qualify_large_detail_scroll(harness: &InteractionHarness) -> Result<(), Previ
     // viewport. Probe the first card's body before its trailing action target.
     let mut opened_target = false;
     for y in (160_u16..610).step_by(12) {
-        for x in (24_u16..320).step_by(16) {
+        for x in (24_u16..240).step_by(16) {
             dispatch_click(ui, slint::LogicalPosition::new(f32::from(x), f32::from(y)));
             if ui.get_details_open() {
                 if ui.get_details_data().entity_id.as_str() == "light.living_room_lamp" {
@@ -2595,6 +2606,7 @@ fn reset_interaction_harness(
     state.started_at = Instant::now();
     state.display_controller = DisplayController::new(0);
     state.update_display();
+    harness.ui.set_room_category("all".into());
     render(&harness.ui, &state);
 }
 
@@ -2719,6 +2731,11 @@ fn qualify_stale_and_unavailable_states(harness: &InteractionHarness) -> Result<
         name: "Empty room".into(),
         entities: Vec::new(),
     });
+    let living_count = dashboard
+        .rooms
+        .iter()
+        .find(|room| room.id == RoomId::Area("living_room".into()))
+        .map_or(0, |room| room.entities.len());
     reset_interaction_harness(
         harness,
         dashboard,
@@ -2747,7 +2764,7 @@ fn qualify_stale_and_unavailable_states(harness: &InteractionHarness) -> Result<
     let living_summary = (0..rooms.row_count())
         .filter_map(|index| rooms.row_data(index))
         .find(|room| room.id.as_str() == "living_room")
-        .is_some_and(|room| room.summary.as_str() == "4 Steuerelemente");
+        .is_some_and(|room| room.summary.as_str() == format!("{living_count} Steuerelemente"));
     if !living_summary {
         return Err(PreviewError::Interaction(
             "room control count was not localized",
@@ -3752,6 +3769,8 @@ pub fn demo_core() -> Result<AppCore, njorun_app_core::CoreError> {
         preview_entity("switch.reading_light", Some("living_room")),
         preview_entity("scene.movie_time", Some("living_room")),
         preview_entity("sensor.living_room_temperature", Some("living_room")),
+        preview_entity("climate.living_room", Some("living_room")),
+        preview_entity("media_player.living_room", Some("living_room")),
         preview_entity("binary_sensor.hallway_motion", Some("hallway")),
         preview_entity("light.kitchen_main", Some("kitchen")),
         preview_entity("sensor.outdoor_temperature", None),
@@ -3789,6 +3808,8 @@ pub fn demo_core() -> Result<AppCore, njorun_app_core::CoreError> {
             None,
             Some("°C"),
         ),
+        preview_climate_state(),
+        preview_media_state(),
         preview_state(
             "binary_sensor.hallway_motion",
             "on",
@@ -3819,6 +3840,59 @@ pub fn demo_core() -> Result<AppCore, njorun_app_core::CoreError> {
     core.refresh_from_ha(&areas, &[], &entities, &states, &DashboardOrder::default())?;
     core.set_connection(ConnectionStatus::Ready);
     Ok(core)
+}
+
+fn preview_climate_state() -> HaEntityState {
+    let mut state = preview_state(
+        "climate.living_room",
+        "heat",
+        "Heizung",
+        "mdi:thermostat",
+        None,
+        None,
+    );
+    state.attributes.extend([
+        ("supported_features".to_owned(), serde_json::json!(785)),
+        ("current_temperature".to_owned(), serde_json::json!(20.0)),
+        ("temperature".to_owned(), serde_json::json!(21.5)),
+        ("min_temp".to_owned(), serde_json::json!(7.0)),
+        ("max_temp".to_owned(), serde_json::json!(35.0)),
+        ("target_temp_step".to_owned(), serde_json::json!(0.5)),
+        ("temperature_unit".to_owned(), serde_json::json!("°C")),
+        ("current_humidity".to_owned(), serde_json::json!(48)),
+        ("hvac_action".to_owned(), serde_json::json!("heating")),
+        ("hvac_modes".to_owned(), serde_json::json!(["off", "heat"])),
+        (
+            "preset_modes".to_owned(),
+            serde_json::json!(["none", "eco"]),
+        ),
+        ("preset_mode".to_owned(), serde_json::json!("eco")),
+    ]);
+    state
+}
+
+fn preview_media_state() -> HaEntityState {
+    let mut state = preview_state(
+        "media_player.living_room",
+        "playing",
+        "Wohnzimmer Audio",
+        "mdi:speaker",
+        None,
+        None,
+    );
+    state.attributes.extend([
+        ("supported_features".to_owned(), serde_json::json!(16_909)),
+        ("media_title".to_owned(), serde_json::json!("Blue Train")),
+        (
+            "media_artist".to_owned(),
+            serde_json::json!("John Coltrane"),
+        ),
+        ("media_duration".to_owned(), serde_json::json!(240)),
+        ("media_position".to_owned(), serde_json::json!(75)),
+        ("volume_level".to_owned(), serde_json::json!(0.42)),
+        ("is_volume_muted".to_owned(), serde_json::json!(false)),
+    ]);
+    state
 }
 
 fn preview_entity(entity_id: &str, area_id: Option<&str>) -> EntityRegistryEntry {

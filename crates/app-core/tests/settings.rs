@@ -227,7 +227,7 @@ fn legacy_contrast_migration_preserves_explicit_false_and_partial_palettes() {
         );
         let round_trip = serde_json::to_value(settings).expect("serialize normalized settings");
         assert!(
-            ["njorun", "graphite", "warm", "porcelain"].contains(
+            ["njorun", "graphite", "warm", "orange", "porcelain"].contains(
                 &round_trip["light_color_scheme"]
                     .as_str()
                     .expect("light field")
@@ -236,7 +236,7 @@ fn legacy_contrast_migration_preserves_explicit_false_and_partial_palettes() {
             case["name"]
         );
         assert!(
-            ["njorun", "graphite", "warm", "porcelain"].contains(
+            ["njorun", "graphite", "warm", "orange", "porcelain"].contains(
                 &round_trip["dark_color_scheme"]
                     .as_str()
                     .expect("dark field")

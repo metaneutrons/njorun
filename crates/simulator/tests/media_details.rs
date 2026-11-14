@@ -8,8 +8,8 @@ use slint::platform::{Platform, PlatformError, WindowAdapter};
 use slint::{ComponentHandle, ModelRc, PhysicalSize, VecModel};
 
 slint::slint! {
-    import { MainWindow, DetailsItem, EntityIcon, ActionItem, TileItem, RoomItem } from "../ui/main.slint";
-    export { MainWindow, DetailsItem, EntityIcon, ActionItem, TileItem, RoomItem }
+    import { MainWindow, DetailsItem, EntityIcon, ActionItem, ClimateData, TileItem, RoomItem } from "../ui/main.slint";
+    export { MainWindow, DetailsItem, EntityIcon, ActionItem, ClimateData, TileItem, RoomItem }
 }
 
 struct TestPlatform {
@@ -69,7 +69,8 @@ fn render_all() {
     }])));
     ui.set_selected_room(0);
     ui.set_tiles(ModelRc::new(VecModel::from(vec![TileItem {
-        kind: "control".into(),
+        kind: "media".into(),
+        category: "media".into(),
         action_enabled: true,
         entity_id: "media_player.kitchen".into(),
         name: "Audio Küche".into(),
@@ -81,6 +82,9 @@ fn render_all() {
         unavailable: false,
         stale: false,
         command_enabled: true,
+        climate: ClimateData::default(),
+        media_title: "Radio".into(),
+        media_artist: "".into(),
     }])));
     ui.show().expect("show");
 

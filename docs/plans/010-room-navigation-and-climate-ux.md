@@ -1,7 +1,8 @@
 # Room navigation and climate UX
 
-Decision state: proposal following Fabian's review on 2026-11-14; not implemented.
-This follow-up does not change the authorized media-player delivery in plan 009.
+Decision state: implemented and qualified on 2026-11-14.
+This follow-up preserves the media-player delivery in plan 009 and reuses its
+validated action and theme infrastructure.
 
 ## Findings
 
@@ -46,7 +47,7 @@ the user's description, the local implementation and upstream HA source.
   or replay an adjustment after reconnect.
 - Preserve touch scrolling without accidental temperature changes. Commit a drag on
   release and coalesce repeated step presses while retaining explicit pending feedback.
-- Keep semantic heat/cool colors consistent across four families, both themes and
+- Keep semantic heat/cool colors consistent across five families, both themes and
   increased contrast; convey status with text/icon as well as color.
 - Configuration stays in HA: visibility, ordering, optional category overrides and
   choosing which sensors summarize a room. Derive sensible defaults from HA areas,
@@ -62,6 +63,29 @@ the user's description, the local implementation and upstream HA source.
    UI scales, including long names, absent sensors and offline/action feedback states.
 
 Acceptance requires screenshots and pointer-action checks, not only catalog tests.
+
+## Implementation evidence
+
+- The shared simulator/P4 Slint view now uses contextual page headers, conditional
+  All/Lighting/Climate/Media filters and identical specialized cards in All and
+  filtered views.
+- Climate data is derived without invented target values. Single targets and ranges
+  retain the catalog's min/max/step validation, and unavailable or stale entities
+  cannot be adjusted.
+- The thermostat uses a continuous 240-degree track, a semantic progress arc and a
+  visible touch point, plus separate step controls. HVAC modes and common presets are
+  localized for display while their Home Assistant service values remain unchanged.
+- Orange is a fifth independently selectable light/dark palette in the HA integration.
+  All five palettes pass the automated contrast matrix, including increased contrast.
+- Native macOS checks covered the 480×632 HiDPI minimum window and the target portrait
+  and landscape sizes. Pointer checks opened the room/category/detail flow and changed
+  the target temperature in both Orange Light and Orange Dark. Software-renderer tests
+  cover single target, range, unknown, stale, palette and orientation variants.
+- Two clean P4 cross-builds produced the same ELF (SHA-256
+  `dc9b4b9939549ae0a8d725be15903be3dddb9c9f31e8a78c375c837b782a883b`).
+  The OTA image is 12,964,592 bytes in a 14,680,064-byte slot, leaving 1,715,472
+  bytes or 11.69% headroom. The P4 build applies an exact, fail-closed Slint 1.18.1
+  `no_std` source fix so the continuous vector path is available on the software renderer.
 
 ## Upstream references inspected
 

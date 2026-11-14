@@ -18,7 +18,7 @@ enumeration are not provided by HA's generic media-player interface.
 - Keep the progress rail and time labels aligned with both edges of the metadata column.
 - Volume uses a visible 56 px mute button, 16 px gaps, and a fixed 56 px percentage slot.
   Muting preserves volume. Sliders have 56 px touch targets and 8 px visible tracks.
-- Existing four color families, independent light/dark choices, increased contrast and
+- Existing five color families, independent light/dark choices, increased contrast and
   reduced motion apply through shared palette tokens. Device configuration remains in HA.
 - Larger UI scales shrink artwork first and permit content scrolling without losing Back
   or access to playback. Long labels must not overlap controls.

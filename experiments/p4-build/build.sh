@@ -248,4 +248,30 @@ printf 'Building %s for %s with Rust %s and ESP-IDF %s (%s)\n' \
 cd "$EXPERIMENT_DIR"
 cargo +"$RUST_TOOLCHAIN" fetch --locked
 
+# Slint 1.18.1's no_std path sampler resolves the unavailable inherent
+# f32::rem_euclid instead of num_traits::Euclid. Patch only the exact pinned
+# source after Cargo has verified and unpacked it; fail closed on any drift.
+"$PYTHON3" - "$CARGO_HOME" <<'PY'
+import sys
+from pathlib import Path
+
+cargo_home = Path(sys.argv[1])
+matches = list(cargo_home.glob(
+    "registry/src/*/i-slint-core-1.18.1/graphics/path.rs"
+))
+if len(matches) != 1:
+    raise SystemExit(
+        f"Expected one unpacked i-slint-core 1.18.1 path source, found {len(matches)}"
+    )
+
+path = matches[0]
+original = "let mut rem = t.rem_euclid(1.);"
+patched = "let mut rem = num_traits::Euclid::rem_euclid(&t, &1.);"
+source = path.read_text()
+if original in source:
+    path.write_text(source.replace(original, patched, 1))
+elif patched not in source:
+    raise SystemExit(f"Unexpected Slint path sampler source: {path}")
+PY
+
 cargo +"$RUST_TOOLCHAIN" build --locked --release -Zbuild-std=std,panic_abort --target "$TARGET"

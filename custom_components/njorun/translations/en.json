@@ -233,6 +233,7 @@
           "njorun": "Njörun Teal",
           "graphite": "Graphite",
           "warm": "Warm",
+          "orange": "Orange",
           "porcelain": "Porcelain"
         }
       },
@@ -242,6 +243,7 @@
           "njorun": "Njörun Teal",
           "graphite": "Graphite",
           "warm": "Ember",
+          "orange": "Orange",
           "porcelain": "Ink"
         }
       },

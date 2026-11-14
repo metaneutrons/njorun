@@ -18,8 +18,8 @@ use slint::{ModelRc, SharedString, VecModel};
 use njorun_app_core::problems::ConnectionProblem;
 
 use crate::generated::{
-    ActionItem, ControlItem, DetailsItem, EntityIcon, InputItem, MainWindow, PlayerData,
-    ResultItem, RoomItem, TileItem,
+    ActionItem, ClimateData, ControlItem, DetailsItem, EntityIcon, InputItem, MainWindow,
+    PlayerData, ResultItem, RoomItem, TileItem,
 };
 #[path = "../../../crates/simulator/src/control_adapter.rs"]
 pub(crate) mod control_adapter;
@@ -513,6 +513,21 @@ pub(crate) fn render(
         .flat_map(|room| &room.entities)
         .map(|tile| tile_item(tile, german, settings))
         .collect();
+    let lighting_tiles: Vec<TileItem> = tiles
+        .iter()
+        .filter(|tile| tile.category == "lighting")
+        .cloned()
+        .collect();
+    let climate_tiles: Vec<TileItem> = tiles
+        .iter()
+        .filter(|tile| tile.category == "climate")
+        .cloned()
+        .collect();
+    let media_tiles: Vec<TileItem> = tiles
+        .iter()
+        .filter(|tile| tile.category == "media")
+        .cloned()
+        .collect();
     let favorites: Vec<TileItem> = settings
         .favorites
         .iter()
@@ -528,6 +543,9 @@ pub(crate) fn render(
     ui.set_details_fullscreen(settings.details == "fullscreen");
     ui.set_rooms(ModelRc::new(VecModel::from(rooms)));
     ui.set_tiles(ModelRc::new(VecModel::from(tiles)));
+    ui.set_lighting_tiles(ModelRc::new(VecModel::from(lighting_tiles)));
+    ui.set_climate_tiles(ModelRc::new(VecModel::from(climate_tiles)));
+    ui.set_media_tiles(ModelRc::new(VecModel::from(media_tiles)));
     ui.set_selected_room(selected_index);
     ui.set_connection_ready(dashboard.connection.is_ready());
     let mut label = connection_label(dashboard.connection, host, german, problem);
@@ -622,8 +640,10 @@ fn connection_label(
 fn tile_item(tile: &EntityTile, german: bool, settings: &Settings) -> TileItem {
     let feedback = tile.action_feedback.as_ref();
     let value = feedback_value(feedback, tile, german).unwrap_or_else(|| state_value(tile, german));
+    let (media_title, media_artist) = control_adapter::media_metadata(tile);
     TileItem {
         kind: tile_kind(tile).into(),
+        category: control_adapter::entity_category(tile).into(),
         action_enabled: tile.can_primary_action()
             && (tile.domain != njorun_app_core::EntityDomain::MediaPlayer
                 || njorun_app_core::media::controls(tile, german)
@@ -651,6 +671,9 @@ fn tile_item(tile: &EntityTile, german: bool, settings: &Settings) -> TileItem {
         unavailable: !tile.is_available(),
         stale: tile.is_stale,
         command_enabled: tile.command_enabled,
+        climate: control_adapter::climate_data(tile, german),
+        media_title: media_title.into(),
+        media_artist: media_artist.into(),
     }
 }
 
@@ -668,6 +691,7 @@ fn tile_kind(tile: &EntityTile) -> &'static str {
         | EntityDomain::Button
         | EntityDomain::InputButton => "scene",
         EntityDomain::Sensor => "measurement",
+        EntityDomain::Climate => "climate",
         EntityDomain::MediaPlayer => "media",
         _ => "status",
     }
@@ -758,7 +782,11 @@ fn detail_item(
         can_toggle: tile.domain.tap_behavior() == TapBehavior::Toggle,
         controls_enabled: tile.command_enabled
             || (tile.domain == EntityDomain::Camera && tile.is_available() && !tile.is_stale),
-        control: view.control.into(),
+        control: if tile.domain == EntityDomain::Climate {
+            "climate".into()
+        } else {
+            view.control.into()
+        },
         slider_action: slider.action.into(),
         slider_min: slider.min as f32,
         slider_max: slider.max as f32,

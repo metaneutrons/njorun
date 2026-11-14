@@ -9,17 +9,24 @@ use std::{collections::BTreeMap, error::Error, sync::mpsc, thread};
 #[allow(clippy::too_many_lines)] // Keep the local fixture worker and its channel lifetime together.
 fn main() -> Result<(), Box<dyn Error>> {
     let orientation = std::env::args().nth(1).unwrap_or_else(|| "portrait".into());
+    let theme = std::env::args().nth(2).unwrap_or_else(|| "dark".into());
     let (width, height) = match orientation.as_str() {
         "portrait" => (800, 1280),
         "landscape" => (1280, 800),
-        _ => return Err("Usage: demo [portrait|landscape]".into()),
+        _ => return Err("Usage: demo [portrait|landscape] [light|dark]".into()),
     };
+    if !matches!(theme.as_str(), "light" | "dark") {
+        return Err("Usage: demo [portrait|landscape] [light|dark]".into());
+    }
     let mut core = ui::qualification::demo_core()?;
     let settings = AppliedSettings {
         revision: 1,
         settings: Settings {
             language: "de".into(),
             orientation,
+            theme,
+            light_color_scheme: "orange".into(),
+            dark_color_scheme: "orange".into(),
             brightness: 100,
             screensaver: "disabled".into(),
             home_view: "mixed".into(),
@@ -29,6 +36,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                 ("switch.reading_light".into(), "Wandleuchte".into()),
                 ("scene.movie_time".into(), "Filmabend".into()),
                 ("sensor.living_room_temperature".into(), "Wohnzimmer".into()),
+                ("climate.living_room".into(), "Heizung".into()),
+                ("media_player.living_room".into(), "Wohnzimmer Audio".into()),
                 ("binary_sensor.hallway_motion".into(), "Bewegung".into()),
                 ("light.kitchen_main".into(), "Deckenlicht".into()),
                 ("sensor.outdoor_temperature".into(), "Draußen".into()),
@@ -168,6 +177,28 @@ fn apply_local_action(
                     serde_json::json!((percent * 255 + 50) / 100),
                 );
             }
+            "set_temperature" => {
+                let temperature = argument
+                    .get("temperature")
+                    .and_then(serde_json::Value::as_f64)
+                    .ok_or("Invalid demo temperature")?;
+                state
+                    .attributes
+                    .insert("temperature".into(), serde_json::json!(temperature));
+            }
+            "hvac_mode" => {
+                state.state = argument.as_str().ok_or("Invalid demo HVAC mode")?.into();
+            }
+            "preset_mode" => {
+                state.attributes.insert(
+                    "preset_mode".into(),
+                    serde_json::Value::String(
+                        argument.as_str().ok_or("Invalid demo preset")?.into(),
+                    ),
+                );
+            }
+            "media_play" => state.state = "playing".into(),
+            "media_pause" => state.state = "paused".into(),
             "activate" | "press" | "start" => {}
             _ => return Err("Unsupported local demo detail action".into()),
         },

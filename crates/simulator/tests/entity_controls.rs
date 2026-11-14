@@ -24,6 +24,9 @@ slint::slint! {
         InputItem,
         ResultItem,
         PlayerData,
+        ClimateData,
+        RoomItem,
+        TileItem,
     } from "../ui/main.slint";
     export {
         MainWindow,
@@ -32,7 +35,10 @@ slint::slint! {
         ControlItem,
         InputItem,
         ResultItem,
-        PlayerData
+        PlayerData,
+        ClimateData,
+        RoomItem,
+        TileItem
     }
 }
 
@@ -209,7 +215,12 @@ fn details(tile: &EntityTile) -> DetailsItem {
         unavailable: !tile.is_available(),
         can_toggle: false,
         controls_enabled: !tile.is_stale && tile.is_available(),
-        control: "".into(),
+        control: if tile.domain == EntityDomain::Climate {
+            "climate"
+        } else {
+            ""
+        }
+        .into(),
         slider_action: "".into(),
         slider_min: 0.0,
         slider_max: 100.0,
@@ -448,6 +459,136 @@ fn generated_entity_controls_render_and_preserve_action_values() {
         controls_seen >= 50,
         "rendered generated controls across domains"
     );
+
+    // Climate has an honest dedicated presentation for a single setpoint, a range, missing
+    // telemetry and non-actionable snapshots. Missing target values are never replaced with the
+    // configured minimum.
+    let mut climate = fixture(EntityDomain::Climate, "heat", u64::MAX, false);
+    let climate_state = climate.state.as_mut().unwrap();
+    climate_state.attributes.remove("target_temp_low");
+    climate_state.attributes.remove("target_temp_high");
+    climate_state
+        .attributes
+        .insert("temperature".to_owned(), json!(21.5));
+    climate_state
+        .attributes
+        .insert("temperature_unit".to_owned(), json!("°C"));
+    climate_state
+        .attributes
+        .insert("hvac_action".to_owned(), json!("heating"));
+    climate_state
+        .attributes
+        .insert("current_humidity".to_owned(), json!(48));
+    control_adapter::render(&ui, Some(&climate), false);
+    ui.set_details_data(details(&climate));
+    let climate_data = ui.get_climate_data();
+    assert!(climate_data.current_known);
+    assert!(climate_data.target_known);
+    assert!(!climate_data.range);
+    assert!(climate_data.can_adjust);
+    assert_eq!(climate_data.target.as_str(), "21.5 °C");
+    assert_eq!(climate_data.action.as_str(), "Heating");
+    assert_eq!(climate_data.mode.as_str(), "Heat");
+    assert_eq!(climate_data.humidity.as_str(), "48%");
+    assert_eq!(
+        control_adapter::climate_data(&climate, true).mode.as_str(),
+        "Heizen"
+    );
+
+    let range_climate = fixture(EntityDomain::Climate, "heat_cool", u64::MAX, false);
+    control_adapter::render(&ui, Some(&range_climate), false);
+    ui.set_details_data(details(&range_climate));
+    let range_data = ui.get_climate_data();
+    assert!(range_data.range);
+    assert!(range_data.can_adjust_range);
+    assert!(!range_data.can_adjust);
+
+    let mut unknown_climate = climate.clone();
+    let unknown_state = unknown_climate.state.as_mut().unwrap();
+    unknown_state.attributes.remove("temperature");
+    unknown_state.attributes.remove("current_temperature");
+    control_adapter::render(&ui, Some(&unknown_climate), false);
+    ui.set_details_data(details(&unknown_climate));
+    let unknown_data = ui.get_climate_data();
+    assert!(!unknown_data.target_known);
+    assert!(!unknown_data.current_known);
+    assert!(!unknown_data.can_adjust);
+    assert!(
+        controls::for_entity(&unknown_climate, false)
+            .iter()
+            .any(|control| control.key == "set_temperature")
+    );
+
+    let mut stale_climate = climate.clone();
+    stale_climate.is_stale = true;
+    control_adapter::render(&ui, Some(&stale_climate), false);
+    assert!(!ui.get_climate_data().can_adjust);
+
+    let mut off_climate = climate.clone();
+    let off_state = off_climate.state.as_mut().unwrap();
+    off_state.state = "off".to_owned();
+    off_state
+        .attributes
+        .insert("hvac_action".to_owned(), json!("off"));
+    for state in [
+        &range_climate,
+        &unknown_climate,
+        &stale_climate,
+        &off_climate,
+    ] {
+        control_adapter::render(&ui, Some(state), false);
+        ui.set_details_data(details(state));
+        for (width, height) in [(800, 1280), (1280, 800)] {
+            assert_eq!(
+                render(&ui, &window, width, height).len(),
+                usize::try_from(width * height).expect("frame size fits usize")
+            );
+        }
+    }
+
+    // Every architectural palette, light/dark mode, contrast mode and target orientation renders
+    // the same dedicated thermostat. Representative review frames are persisted for inspection.
+    let climate_directory =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/entity-controls-review");
+    fs::create_dir_all(&climate_directory).expect("create climate review output directory");
+    for dark in [false, true] {
+        for palette in ["njorun", "graphite", "warm", "orange", "porcelain"] {
+            for contrast in [false, true] {
+                ui.set_dark_mode(dark);
+                ui.set_color_scheme(palette.into());
+                ui.set_increased_contrast(contrast);
+                control_adapter::render(&ui, Some(&climate), false);
+                ui.set_details_data(details(&climate));
+                for (orientation, width, height) in
+                    [("portrait", 800, 1280), ("landscape", 1280, 800)]
+                {
+                    let pixels = render(&ui, &window, width, height);
+                    if !contrast && palette == "njorun" {
+                        save_png(
+                            &climate_directory.join(format!(
+                                "climate-{}-{orientation}.png",
+                                if dark { "dark" } else { "light" }
+                            )),
+                            &pixels,
+                            width,
+                            height,
+                        );
+                    }
+                    if !contrast && palette == "orange" {
+                        save_png(
+                            &climate_directory.join(format!(
+                                "climate-orange-{}-{orientation}.png",
+                                if dark { "dark" } else { "light" }
+                            )),
+                            &pixels,
+                            width,
+                            height,
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     let mut media = fixture(EntityDomain::MediaPlayer, "playing", u64::MAX, false);
     let updated_at = (chrono::Utc::now() - chrono::Duration::seconds(8)).to_rfc3339();
@@ -750,7 +891,7 @@ fn generated_entity_controls_render_and_preserve_action_values() {
 
     // Both display modes, all four architectural palettes, both contrast settings and both
     // languages use the actual MainWindow and software renderer.
-    let palettes = ["njorun", "graphite", "warm", "porcelain"];
+    let palettes = ["njorun", "graphite", "warm", "orange", "porcelain"];
     for dark in [false, true] {
         for palette in palettes {
             for contrast in [false, true] {
@@ -858,4 +999,106 @@ fn generated_entity_controls_render_and_preserve_action_values() {
         let pixels = render(&ui, &window, width, height);
         assert_ne!(pixels.len(), 0);
     }
+
+    // The room overview uses the same climate/media cards in All and category views. The top
+    // line names the room; the removed duplicate content heading cannot consume vertical space.
+    ui.set_details_open(false);
+    ui.set_home_view("mixed".into());
+    ui.set_rooms_page(false);
+    ui.set_german(false);
+    ui.set_rooms(ModelRc::new(VecModel::from(vec![RoomItem {
+        icon: "living-room".into(),
+        id: "living-room".into(),
+        name: "Living room".into(),
+        summary: "4 controls".into(),
+    }])));
+    ui.set_selected_room(0);
+    let overview_climate = control_adapter::climate_data(&climate, false);
+    let overview_tiles = vec![
+        TileItem {
+            kind: "control".into(),
+            category: "lighting".into(),
+            action_enabled: true,
+            entity_id: "light.living_room".into(),
+            name: "Ceiling light".into(),
+            value: "On · 60%".into(),
+            icon: EntityIcon::Lightbulb,
+            active: true,
+            pending: false,
+            failed: false,
+            unavailable: false,
+            stale: false,
+            command_enabled: true,
+            climate: ClimateData::default(),
+            media_title: "".into(),
+            media_artist: "".into(),
+        },
+        TileItem {
+            kind: "climate".into(),
+            category: "climate".into(),
+            action_enabled: false,
+            entity_id: climate.entity_id.clone().into(),
+            name: "Heating".into(),
+            value: "20.0 °C".into(),
+            icon: EntityIcon::Climate,
+            active: true,
+            pending: false,
+            failed: false,
+            unavailable: false,
+            stale: false,
+            command_enabled: true,
+            climate: overview_climate,
+            media_title: "".into(),
+            media_artist: "".into(),
+        },
+        TileItem {
+            kind: "media".into(),
+            category: "media".into(),
+            action_enabled: true,
+            entity_id: media.entity_id.clone().into(),
+            name: "Living room speakers".into(),
+            value: "Playing".into(),
+            icon: EntityIcon::MediaPlayer,
+            active: true,
+            pending: false,
+            failed: false,
+            unavailable: false,
+            stale: false,
+            command_enabled: true,
+            climate: ClimateData::default(),
+            media_title: "Blue Train".into(),
+            media_artist: "John Coltrane".into(),
+        },
+    ];
+    ui.set_tiles(ModelRc::new(VecModel::from(overview_tiles.clone())));
+    ui.set_lighting_tiles(ModelRc::new(VecModel::from(vec![
+        overview_tiles[0].clone(),
+    ])));
+    ui.set_climate_tiles(ModelRc::new(VecModel::from(vec![
+        overview_tiles[1].clone(),
+    ])));
+    ui.set_media_tiles(ModelRc::new(VecModel::from(vec![
+        overview_tiles[2].clone(),
+    ])));
+    ui.set_room_category("all".into());
+    for (orientation, width, height) in [("portrait", 800, 1280), ("landscape", 1280, 800)] {
+        let pixels = render(&ui, &window, width, height);
+        save_png(
+            &climate_directory.join(format!("room-overview-{orientation}.png")),
+            &pixels,
+            width,
+            height,
+        );
+    }
+    ui.set_room_category("climate".into());
+    ui.set_dark_mode(true);
+    ui.set_color_scheme("orange".into());
+    ui.set_increased_contrast(false);
+    let category = render(&ui, &window, 1280, 800);
+    save_png(
+        &climate_directory.join("room-climate-category-orange-dark-landscape.png"),
+        &category,
+        1280,
+        800,
+    );
 }

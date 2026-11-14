@@ -142,7 +142,7 @@ class ProfileSelectorTests(unittest.TestCase):
         self.assertIsInstance(fields["increased_contrast"], selector_stubs.BooleanSelector)
         self.assertIsInstance(fields["reduced_motion"], selector_stubs.BooleanSelector)
 
-    def test_new_palette_selectors_expose_only_the_four_supported_choices(self):
+    def test_palette_selectors_expose_only_the_five_supported_choices(self):
         schema = config_flow._settings_schema(config_flow.DEFAULTS, required=True)
         fields = {marker.key: field for marker, field in schema.fields.items()}
         for key in ("light_color_scheme", "dark_color_scheme"):
@@ -150,7 +150,7 @@ class ProfileSelectorTests(unittest.TestCase):
                 options = fields[key].config.options
                 self.assertEqual(
                     {option["value"] for option in options},
-                    {"njorun", "graphite", "warm", "porcelain"},
+                    {"njorun", "graphite", "warm", "orange", "porcelain"},
                 )
 
         german = config_flow._settings_schema(
