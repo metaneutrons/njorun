@@ -13,6 +13,12 @@ pub enum RuntimeCommand {
         entity_id: String,
         action: njorun_app_core::DetailAction,
     },
+    /// A browse/search request, correlated independently from playback actions.
+    MediaQuery {
+        entity_id: String,
+        action: njorun_app_core::DetailAction,
+        generation: i32,
+    },
     FetchImage {
         entity_id: String,
         path: String,
@@ -36,6 +42,16 @@ pub enum RuntimeEvent {
     },
     ActionError {
         entity_id: String,
+        message: String,
+    },
+    MediaQueryResult {
+        entity_id: String,
+        generation: i32,
+        value: serde_json::Value,
+    },
+    MediaQueryError {
+        entity_id: String,
+        generation: i32,
         message: String,
     },
     Image {

@@ -4,6 +4,8 @@
 //! lists supply values for a capability; they do not decide whether the capability exists.
 
 use std::collections::BTreeMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 use serde_json::{Map, Value, json};
 
@@ -63,7 +65,7 @@ const MEDIA_CLASSES: &[&str] = &[
 const MAX_TEXT_CHARS: usize = 255;
 const MAX_ENTITY_ID_CHARS: usize = 255;
 const MAX_GROUP_MEMBERS: usize = 32;
-const MAX_MEDIA_SECONDS: f64 = 2_678_400.0; // 31 days, for streams with no reported duration.
+const MAX_MEDIA_SECONDS: f64 = 2_678_400.0; // Bound generic seeks when HA reports no usable duration.
 
 /// Media metadata for a tile. `position_seconds` is the reported position;
 /// `elapsed_seconds` advances it while the player is playing.
@@ -78,6 +80,38 @@ pub struct MediaView {
     pub album: Option<String>,
     pub source: Option<String>,
     pub artwork_url: Option<String>,
+}
+
+/// Returns an in-process identity for the current media artwork and track metadata.
+///
+/// The URL is only used as an identity; callers should continue fetching artwork through
+/// Home Assistant's authenticated media-player proxy. The hash avoids retaining a potentially
+/// long provider URL in image request state.
+#[must_use]
+pub fn artwork_identity(tile: &EntityTile) -> Option<u64> {
+    if tile.domain != EntityDomain::MediaPlayer {
+        return None;
+    }
+    let artwork_url = ["entity_picture", "media_image_url"]
+        .into_iter()
+        .find_map(|key| {
+            attribute(tile, key)
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+        })?;
+    let mut hasher = DefaultHasher::new();
+    artwork_url.hash(&mut hasher);
+    for key in [
+        "media_content_id",
+        "media_title",
+        "media_artist",
+        "media_album_name",
+    ] {
+        attribute(tile, key)
+            .and_then(Value::as_str)
+            .hash(&mut hasher);
+    }
+    Some(hasher.finish())
 }
 
 /// Builds the presentation controls advertised by the player's feature bits.
@@ -160,12 +194,12 @@ pub fn controls(tile: &EntityTile, german: bool) -> Vec<ControlSpec> {
         let mut control =
             ControlSpec::button("media_volume", &text(german, "Volume", "Lautstärke"));
         control.kind = ControlKind::Slider;
-        control.value = json!(
-            attribute(tile, "volume_level")
-                .and_then(Value::as_f64)
-                .filter(|value| value.is_finite())
-                .map_or(0.0, |value| (value.clamp(0.0, 1.0) * 100.0).round())
-        );
+        control.value = attribute(tile, "volume_level")
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite())
+            .map_or(Value::Null, |value| {
+                json!((value.clamp(0.0, 1.0) * 100.0).round())
+            });
         control.minimum = 0.0;
         control.maximum = 100.0;
         control.step = 1.0;
@@ -192,27 +226,31 @@ pub fn controls(tile: &EntityTile, german: bool) -> Vec<ControlSpec> {
             "volume",
         );
         control.kind = ControlKind::Toggle;
-        control.value = json!(
-            attribute(tile, "is_volume_muted")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-        );
+        control.value = attribute(tile, "is_volume_muted")
+            .and_then(Value::as_bool)
+            .map_or(Value::Null, Value::Bool);
         controls.push(control);
     }
     if feature(tile, SEEK) {
         let media = view(tile, 0.0);
-        let max = media.duration_seconds.unwrap_or(3_600.0).max(1.0);
-        let mut control = ControlSpec::button("media_seek", &text(german, "Position", "Position"));
-        control.kind = ControlKind::Slider;
-        control.value = json!(media.elapsed_seconds.unwrap_or(0.0));
-        control.minimum = 0.0;
-        control.maximum = max;
-        control.step = 1.0;
-        "s".clone_into(&mut control.unit);
-        control.icon = "seek";
-        control.group = "playback";
-        control.enabled = state != "off";
-        controls.push(control);
+        if let (Some(duration), Some(position)) = (media.duration_seconds, media.elapsed_seconds)
+            && duration.is_finite()
+            && duration > 0.0
+            && position.is_finite()
+        {
+            let mut control =
+                ControlSpec::button("media_seek", &text(german, "Position", "Position"));
+            control.kind = ControlKind::Slider;
+            control.value = json!(position);
+            control.minimum = 0.0;
+            control.maximum = duration;
+            control.step = 1.0;
+            "s".clone_into(&mut control.unit);
+            control.icon = "seek";
+            control.group = "playback";
+            control.enabled = state != "off";
+            controls.push(control);
+        }
     }
     if feature(tile, SELECT_SOURCE) {
         let available = options(tile, "source_list");
@@ -248,28 +286,29 @@ pub fn controls(tile: &EntityTile, german: bool) -> Vec<ControlSpec> {
             "playback",
         );
         control.kind = ControlKind::Toggle;
-        control.value = json!(
-            attribute(tile, "shuffle")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-        );
+        control.value = attribute(tile, "shuffle")
+            .and_then(Value::as_bool)
+            .map_or(Value::Null, Value::Bool);
         controls.push(control);
     }
     if feature(tile, REPEAT_SET) {
         let current = attribute(tile, "repeat")
             .and_then(Value::as_str)
-            .filter(|value| REPEAT_MODES.contains(value))
-            .unwrap_or("off");
-        controls.push(select_control(
+            .filter(|value| REPEAT_MODES.contains(value));
+        let mut control = select_control(
             "media_repeat",
             text(german, "Repeat", "Wiederholen"),
             REPEAT_MODES
                 .iter()
                 .map(|value| (*value).to_owned())
                 .collect(),
-            current,
+            current.unwrap_or_default(),
             "playback",
-        ));
+        );
+        if current.is_none() {
+            control.value = Value::Null;
+        }
+        controls.push(control);
     }
 
     if feature(tile, BROWSE_MEDIA) {
@@ -530,6 +569,7 @@ pub fn plan(
             let value = finite_number(argument)?;
             let max = view(tile, 0.0)
                 .duration_seconds
+                .filter(|duration| *duration > 0.0)
                 .unwrap_or(MAX_MEDIA_SECONDS)
                 .min(MAX_MEDIA_SECONDS);
             if !(0.0..=max).contains(&value) {
@@ -629,10 +669,11 @@ pub fn view(tile: &EntityTile, now_unix: f64) -> MediaView {
         .map(|value| value.min(MAX_MEDIA_SECONDS));
     let reported = raw_position.map(|position| clamp_position(position, duration));
 
-    let elapsed = if tile
-        .state
-        .as_ref()
-        .is_some_and(|state| state.state == "playing")
+    let elapsed = if !tile.is_stale
+        && tile
+            .state
+            .as_ref()
+            .is_some_and(|state| state.state == "playing")
         && now_unix.is_finite()
         && let (Some(position), Some(updated_at)) = (
             reported,

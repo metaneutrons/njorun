@@ -28,8 +28,8 @@ mod generated {
 }
 
 use generated::{
-    ActionItem, ControlItem, DetailsItem, EntityIcon, InputItem, MainWindow, ResultItem, RoomItem,
-    TileItem,
+    ActionItem, ControlItem, DetailsItem, EntityIcon, InputItem, MainWindow, PlayerData,
+    ResultItem, RoomItem, TileItem,
 };
 
 #[path = "control_adapter.rs"]
@@ -97,9 +97,12 @@ struct ViewState {
     runtime_status: String,
     omitted_entities: usize,
     image_request: Option<(String, String, Instant)>,
+    image_request_identity: Option<u64>,
     image_last: Option<(String, String, Instant)>,
+    image_last_identity: Option<u64>,
     entity_image: slint::Image,
     image_status: String,
+    thumbnail_request: Option<(usize, String, Instant)>,
     pending_settings_acks: VecDeque<u64>,
     display_controller: DisplayController,
     display: DisplayState,
@@ -128,9 +131,12 @@ impl ViewState {
             runtime_status: String::new(),
             omitted_entities: 0,
             image_request: None,
+            image_request_identity: None,
             image_last: None,
+            image_last_identity: None,
             entity_image: slint::Image::default(),
             image_status: String::new(),
+            thumbnail_request: None,
             pending_settings_acks: VecDeque::new(),
             display_controller,
             display,
@@ -239,6 +245,7 @@ fn install_callbacks(
     install_navigation_callbacks(ui, state);
     install_display_callbacks(ui, state);
     install_details_callback(ui, state);
+    control_adapter::install_media_navigation(ui);
 }
 
 #[allow(clippy::too_many_lines)] // Keep the UI event/property mapping together.
@@ -320,6 +327,7 @@ fn install_entity_callbacks(
 
     let weak = ui.as_weak();
     let state_for_action = Rc::clone(state);
+    let query_commands = action_commands.clone();
     ui.on_detail_action(move |entity_id, key, argument| {
         let action = state_for_action
             .borrow()
@@ -338,6 +346,44 @@ fn install_entity_callbacks(
             .is_err()
         {
             show_command_enqueue_failure(&weak, &state_for_action, true);
+        }
+    });
+
+    let query_window = ui.as_weak();
+    let state_for_query = Rc::clone(state);
+    ui.on_media_query(move |entity_id, key, argument, generation| {
+        let action = state_for_query
+            .borrow()
+            .dashboard
+            .as_ref()
+            .and_then(|dashboard| dashboard.entity(entity_id.as_ref()))
+            .and_then(|tile| control_adapter::action(tile, key.as_ref(), argument.as_ref()));
+        let Some(action) = action else {
+            if let Some(ui) = query_window.upgrade() {
+                control_adapter::media_query_error(
+                    &ui,
+                    entity_id.as_ref(),
+                    generation,
+                    "Media query is not supported",
+                );
+            }
+            return;
+        };
+        if query_commands
+            .try_send(RuntimeCommand::MediaQuery {
+                entity_id: entity_id.to_string(),
+                action,
+                generation,
+            })
+            .is_err()
+            && let Some(ui) = query_window.upgrade()
+        {
+            control_adapter::media_query_error(
+                &ui,
+                entity_id.as_ref(),
+                generation,
+                "Could not send the media query",
+            );
         }
     });
 
@@ -490,6 +536,7 @@ fn start_event_timer(
             render(&ui, &state.borrow());
         }
         update_entity_image(&ui, &state, &commands);
+        update_media_thumbnails(&ui, &state, &commands);
         retry_settings_acknowledgements(&commands, &state);
         for _ in 0..64 {
             let event = match events.try_recv() {
@@ -532,15 +579,41 @@ fn apply_runtime_event(
             path,
             result,
         } => {
+            if let Some(index) = entity_id
+                .strip_prefix("media-thumbnail:")
+                .and_then(|value| value.parse::<usize>().ok())
+            {
+                let mut state = state.borrow_mut();
+                if state
+                    .thumbnail_request
+                    .as_ref()
+                    .is_some_and(|(i, p, _)| *i == index && *p == path)
+                {
+                    state.thumbnail_request = None;
+                    if let Ok(bytes) = result
+                        && let Ok(image) = slint::Image::load_from_data(&bytes, None)
+                    {
+                        control_adapter::apply_media_thumbnail(ui, index, &path, image);
+                    }
+                }
+                return;
+            }
             let mut state = state.borrow_mut();
-            if state
+            let request_matches = state
                 .image_request
                 .as_ref()
-                .is_some_and(|(id, requested_path, _)| id == &entity_id && requested_path == &path)
-            {
+                .is_some_and(|(id, requested_path, _)| id == &entity_id && requested_path == &path);
+            if request_matches {
+                let request_identity = state.image_request_identity.take();
                 state.image_request = None;
-                state.image_last = Some((entity_id.clone(), path, Instant::now()));
-                if state.selected_entity.as_deref() == Some(entity_id.as_str()) {
+                let still_current = request_identity.is_some_and(|identity| {
+                    image_target(&state).is_some_and(|(id, requested_path, current_identity)| {
+                        id == entity_id && requested_path == path && current_identity == identity
+                    })
+                });
+                if still_current {
+                    state.image_last = Some((entity_id, path, Instant::now()));
+                    state.image_last_identity = request_identity;
                     if let Ok(image) = result.and_then(|data| {
                         slint::Image::load_from_data(&data, None)
                             .map_err(|_| "Image could not be decoded".into())
@@ -556,8 +629,17 @@ fn apply_runtime_event(
                         )
                         .into();
                     }
-                    render(ui, &state);
+                } else {
+                    state.entity_image = slint::Image::default();
+                    state.image_last = None;
+                    state.image_last_identity = None;
+                    state.image_status = if image_target(&state).is_some() {
+                        localized(&state, "Loading image…", "Bild wird geladen …").into()
+                    } else {
+                        String::new()
+                    };
                 }
+                render(ui, &state);
             }
         }
         RuntimeEvent::ActionResult { entity_id, value } => {
@@ -569,6 +651,20 @@ fn apply_runtime_event(
             if state.borrow().selected_entity.as_deref() == Some(entity_id.as_str()) {
                 ui.set_entity_error(message.into());
             }
+        }
+        RuntimeEvent::MediaQueryResult {
+            entity_id,
+            generation,
+            value,
+        } => {
+            control_adapter::media_query_response(ui, &entity_id, generation, &value);
+        }
+        RuntimeEvent::MediaQueryError {
+            entity_id,
+            generation,
+            message,
+        } => {
+            control_adapter::media_query_error(ui, &entity_id, generation, &message);
         }
         RuntimeEvent::Dashboard(dashboard) => {
             let mut state = state.borrow_mut();
@@ -642,54 +738,78 @@ fn image_status(state: &ViewState) -> String {
     String::new()
 }
 
+fn image_target(state: &ViewState) -> Option<(String, String, u64)> {
+    let tile = state
+        .selected_entity
+        .as_ref()
+        .and_then(|id| state.dashboard.as_ref()?.entity(id))
+        .filter(|tile| tile.is_available() && !tile.is_stale)?;
+    let (path, identity) = match tile.domain {
+        njorun_app_core::EntityDomain::Camera => {
+            (format!("/api/camera_proxy/{}", tile.entity_id), 0)
+        }
+        njorun_app_core::EntityDomain::Image => (format!("/api/image_proxy/{}", tile.entity_id), 0),
+        njorun_app_core::EntityDomain::MediaPlayer => (
+            format!("/api/media_player_proxy/{}", tile.entity_id),
+            njorun_app_core::media::artwork_identity(tile)?,
+        ),
+        _ => return None,
+    };
+    Some((tile.entity_id.clone(), path, identity))
+}
+
 fn update_entity_image(
     ui: &MainWindow,
     state: &Rc<RefCell<ViewState>>,
     commands: &SyncSender<RuntimeCommand>,
 ) {
     let mut state = state.borrow_mut();
-    let desired = state
-        .selected_entity
-        .as_ref()
-        .and_then(|id| state.dashboard.as_ref()?.entity(id))
-        .filter(|tile| tile.is_available() && !tile.is_stale)
-        .and_then(|tile| {
-            let path = match tile.domain {
-                njorun_app_core::EntityDomain::Camera => {
-                    Some(format!("/api/camera_proxy/{}", tile.entity_id))
-                }
-                njorun_app_core::EntityDomain::Image => {
-                    Some(format!("/api/image_proxy/{}", tile.entity_id))
-                }
-                njorun_app_core::EntityDomain::MediaPlayer => {
-                    njorun_app_core::controls::attribute(tile, "entity_picture")
-                        .and_then(serde_json::Value::as_str)
-                        .filter(|value| !value.is_empty())
-                        .map(|_| format!("/api/media_player_proxy/{}", tile.entity_id))
-                }
-                _ => None,
-            }?;
-            Some((tile.entity_id.clone(), path))
-        });
-    let Some((entity_id, path)) = desired else {
-        if state.entity_image.size().width > 0 || !state.image_status.is_empty() {
+    let Some((entity_id, path, identity)) = image_target(&state) else {
+        if state.entity_image.size().width > 0
+            || !state.image_status.is_empty()
+            || state.image_last.is_some()
+            || state.image_last_identity.is_some()
+        {
             state.entity_image = slint::Image::default();
             state.image_status.clear();
             state.image_last = None;
+            state.image_last_identity = None;
             render(ui, &state);
         }
         return;
     };
-    if state
-        .image_request
-        .as_ref()
-        .is_some_and(|(_, _, at)| at.elapsed() < Duration::from_secs(10))
-    {
+    let last_matches = state.image_last.as_ref().is_some_and(|(id, p, _)| {
+        id == &entity_id && p == &path && state.image_last_identity == Some(identity)
+    });
+    if !last_matches {
+        let mut changed = if state.entity_image.size().width > 0 || state.image_last.is_some() {
+            state.entity_image = slint::Image::default();
+            state.image_last = None;
+            state.image_last_identity = None;
+            true
+        } else {
+            false
+        };
+        let loading = localized(&state, "Loading image…", "Bild wird geladen …");
+        if state.image_status != loading {
+            loading.clone_into(&mut state.image_status);
+            changed = true;
+        }
+        if changed {
+            render(ui, &state);
+        }
+    }
+    // Keep exactly one request active so its saved identity can validate the eventual response.
+    // The authenticated image client has a bounded request timeout and always reports completion.
+    if state.image_request.is_some() {
         return;
     }
-    if state.image_last.as_ref().is_some_and(|(id, p, at)| {
-        id == &entity_id && p == &path && at.elapsed() < Duration::from_secs(3)
-    }) {
+    if last_matches
+        && state
+            .image_last
+            .as_ref()
+            .is_some_and(|(_, _, at)| at.elapsed() < Duration::from_secs(3))
+    {
         return;
     }
     if commands
@@ -699,16 +819,34 @@ fn update_entity_image(
         })
         .is_ok()
     {
-        if !state
-            .image_last
-            .as_ref()
-            .is_some_and(|(id, p, _)| id == &entity_id && p == &path)
-        {
-            state.entity_image = slint::Image::default();
-            state.image_status = localized(&state, "Loading image…", "Bild wird geladen …").into();
-        }
         state.image_request = Some((entity_id, path, Instant::now()));
+        state.image_request_identity = Some(identity);
         render(ui, &state);
+    }
+}
+
+fn update_media_thumbnails(
+    ui: &MainWindow,
+    state: &Rc<RefCell<ViewState>>,
+    commands: &SyncSender<RuntimeCommand>,
+) {
+    let mut state = state.borrow_mut();
+    if state
+        .thumbnail_request
+        .as_ref()
+        .is_some_and(|(_, _, at)| at.elapsed() < Duration::from_secs(10))
+    {
+        return;
+    }
+    if let Some((index, path)) = control_adapter::next_media_thumbnail(ui)
+        && commands
+            .try_send(RuntimeCommand::FetchImage {
+                entity_id: format!("media-thumbnail:{index}"),
+                path: path.clone(),
+            })
+            .is_ok()
+    {
+        state.thumbnail_request = Some((index, path, Instant::now()));
     }
 }
 
@@ -871,6 +1009,11 @@ fn render(ui: &MainWindow, state: &ViewState) {
     ui.set_details_open(state.selected_entity.is_some());
     let details = detail_item(state, german);
     if ui.get_details_data().entity_id != details.entity_id {
+        control_adapter::invalidate_media_query(ui);
+        ui.set_media_section("player".into());
+        ui.set_media_page(0);
+        ui.set_media_browse_path(ModelRc::default());
+        ui.set_media_browse_titles(ModelRc::default());
         ui.set_editing_controls(false);
         ui.set_entity_error("".into());
         ui.set_entity_results(ModelRc::default());
@@ -879,17 +1022,27 @@ fn render(ui: &MainWindow, state: &ViewState) {
     }
     ui.set_details_data(details);
     ui.set_entity_image(
-        if state
-            .image_last
-            .as_ref()
-            .is_some_and(|(id, _, _)| state.selected_entity.as_deref() == Some(id.as_str()))
-        {
+        if state.image_last.as_ref().is_some_and(|(id, path, _)| {
+            image_target(state).is_some_and(|(current_id, current_path, identity)| {
+                current_id == *id
+                    && current_path == *path
+                    && state.image_last_identity == Some(identity)
+            })
+        }) {
             state.entity_image.clone()
         } else {
             slint::Image::default()
         },
     );
     ui.set_image_status(image_status(state).into());
+    control_adapter::render_media_groups(
+        ui,
+        dashboard,
+        state
+            .selected_entity
+            .as_ref()
+            .and_then(|id| dashboard.and_then(|d| d.entity(id))),
+    );
     control_adapter::render(
         ui,
         state

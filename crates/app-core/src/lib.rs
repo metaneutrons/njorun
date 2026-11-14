@@ -1231,7 +1231,6 @@ impl AppCore {
             });
         }
         self.ensure_ready_for_action(entity_id)?;
-
         let (service, kind) = match behavior {
             TapBehavior::Toggle => {
                 let Some(target) = current_state
@@ -1310,8 +1309,14 @@ impl AppCore {
             return Err(ActionError::Unsupported);
         }
         let (kind, call) = action.plan(tile)?;
-        self.ensure_ready_for_action(entity_id)?;
-        self.begin_action(entity_id, kind);
+        if call.is_media_query() {
+            self.ensure_ready_for_query()?;
+        } else {
+            self.ensure_ready_for_action(entity_id)?;
+        }
+        if !call.is_media_query() {
+            self.begin_action(entity_id, kind);
+        }
         Ok(PrimaryTap::Call {
             entity_id: entity_id.to_owned(),
             call,
@@ -1319,13 +1324,18 @@ impl AppCore {
     }
 
     fn ensure_ready_for_action(&self, entity_id: &str) -> Result<(), ActionError> {
+        self.ensure_ready_for_query()?;
+        if self.pending_actions.contains_key(entity_id) {
+            return Err(ActionError::AlreadyPending);
+        }
+        Ok(())
+    }
+
+    const fn ensure_ready_for_query(&self) -> Result<(), ActionError> {
         match self.dashboard.connection {
             ConnectionStatus::Offline => return Err(ActionError::Offline),
             ConnectionStatus::Synchronizing => return Err(ActionError::Synchronizing),
             ConnectionStatus::Ready => {}
-        }
-        if self.pending_actions.contains_key(entity_id) {
-            return Err(ActionError::AlreadyPending);
         }
         Ok(())
     }

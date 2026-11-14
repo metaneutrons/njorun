@@ -46,13 +46,16 @@ global Icons {
             : key == "power" ? @image-url("../../../assets/icons/power.svg")
             : key == "stop" ? @image-url("../../../assets/icons/media-stop.svg")
             : key == "mute" ? @image-url("../../../assets/icons/media-muted.svg")
-            : key == "volume" ? @image-url("../../../assets/icons/speaker.svg")
+            : key == "volume" ? @image-url("../../../assets/icons/media-volume.svg")
+            : key == "source" ? @image-url("../../../assets/icons/media-source.svg")
+            : key == "expand" ? @image-url("../../../assets/icons/media-expand.svg")
             : key == "shuffle" ? @image-url("../../../assets/icons/media-shuffle.svg")
             : key == "repeat" ? @image-url("../../../assets/icons/media-repeat.svg")
             : key == "browse" ? @image-url("../../../assets/icons/media-library.svg")
             : key == "search" ? @image-url("../../../assets/icons/media-search.svg")
             : key == "group" ? @image-url("../../../assets/icons/media-group.svg")
             : key == "queue" ? @image-url("../../../assets/icons/media-queue.svg")
+            : key == "more" ? @image-url("../../../assets/icons/media-more.svg")
             : @image-url("../../../assets/icons/gesture-tap-button.svg");
     }
     pure public function room(key: string) -> image {
@@ -164,6 +167,9 @@ export struct ControlItem {
 }
 
 export struct ResultItem {
+    thumbnail-url: string,
+    thumbnail: image,
+    thumbnail-requested: bool,
     title: string,
     subtitle: string,
     action: string,
@@ -200,6 +206,26 @@ export struct DetailsItem {
     actions: [ActionItem],
     camera-image: image,
     camera-loading: bool,
+}
+
+export struct PlayerData {
+    state: string,
+    status: string,
+    source: string,
+    duration: float,
+    position-known: bool,
+    can-enqueue: bool,
+    primary: ControlItem,
+    previous: ControlItem,
+    next: ControlItem,
+    volume: ControlItem,
+    mute: ControlItem,
+    shuffle: ControlItem,
+    repeat: ControlItem,
+    can-seek: bool,
+    can-source: bool,
+    can-group: bool,
+    can-search: bool,
 }
 
 component ActionButton inherits Rectangle {
@@ -1269,7 +1295,510 @@ component SetupProgressIndicator inherits Rectangle {
     }
 }
 
+component PlayerButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    in property <bool> selected: false;
+    in property <bool> surface: false;
+    in property <length> icon-size: primary ? 44px : 28px;
+    callback clicked();
+    width: root.primary ? 104px : 56px;
+    height: self.width;
+    border-radius: root.primary ? self.width / 2 : 14px;
+    opacity: root.enabled ? 1 : 0.4;
+    background: touch.pressed ? Palette.surface-pressed
+        : root.primary || root.selected ? Palette.accent
+        : root.surface ? Palette.surface-alt : transparent;
+    border-width: Palette.increased-contrast && root.surface ? 1px : 0px;
+    border-color: Palette.border;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    Image {
+        source: root.icon;
+        width: root.icon-size; height: self.width;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        colorize: (root.primary || root.selected) && !touch.pressed ? Palette.page : Palette.text;
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+component PlayerFooterButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 56px; border-radius: 16px;
+    background: touch.pressed ? Palette.surface-pressed : Palette.surface-alt;
+    border-width: 1px; border-color: Palette.border;
+    opacity: root.enabled ? 1 : 0.4;
+    accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    if root.width >= 160px: HorizontalLayout {
+        alignment: center; spacing: 10px;
+        Image { source: root.icon; width: 24px; height: 24px; y: (parent.height - self.height) / 2; colorize: Palette.accent; }
+        Text { text: root.label; color: Palette.text; font-size: 18px; font-weight: 600; vertical-alignment: center; }
+    }
+    if root.width < 160px: VerticalLayout {
+        alignment: center; spacing: 4px; padding: 4px;
+        Image { source: root.icon; width: 24px; height: 24px; x: (parent.width - self.width) / 2; colorize: Palette.accent; }
+        Text { text: root.label; color: Palette.text; font-size: 16px; font-weight: 600; horizontal-alignment: center; overflow: elide; }
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+component PlayerSlider inherits Rectangle {
+    in property <float> value;
+    in property <float> maximum: 100;
+    in property <bool> known: true;
+    in property <bool> enabled: true;
+    in property <string> label;
+    out property <float> shown: root.dragging || root.holding ? root.drag-value : root.value;
+    private property <float> drag-value;
+    private property <bool> dragging: false;
+    private property <bool> holding: false;
+    callback committed(float);
+    height: 56px;
+    accessible-role: slider; accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-value: root.shown; accessible-value-minimum: 0;
+    accessible-value-maximum: root.maximum; accessible-value-step: 1;
+    accessible-action-set-value(v) => { if root.enabled && v.is-float() { root.committed(Math.clamp(v.to-float(), 0, root.maximum)); } }
+    accessible-action-increment => { if root.enabled { root.committed(min(root.maximum, root.shown + 1)); } }
+    accessible-action-decrement => { if root.enabled { root.committed(max(0, root.shown - 1)); } }
+    changed value => { if !root.dragging { root.holding = false; } }
+    Timer { interval: 2500ms; running: root.holding; triggered => { root.holding = false; } }
+    function pick(x: length) { root.drag-value = Math.round(Math.clamp(x / root.width, 0, 1) * root.maximum); }
+    Rectangle {
+        x: 0px; y: (parent.height - 8px) / 2; height: 8px; width: parent.width;
+        border-radius: 4px; background: Palette.surface-alt;
+        if root.known: Rectangle {
+            x: 0px; y: 0px;
+            width: parent.width * Math.clamp(root.shown / max(1, root.maximum), 0, 1);
+            height: parent.height; border-radius: 4px; background: Palette.accent;
+        }
+    }
+    if root.known && root.enabled: Rectangle {
+        width: 24px; height: 24px; border-radius: 12px; background: Palette.accent;
+        x: Math.clamp(root.width * root.shown / max(1, root.maximum) - 12px, 0px, root.width - 24px);
+        y: (root.height - self.height) / 2;
+    }
+    TouchArea {
+        enabled: root.enabled;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down { root.dragging = true; root.pick(self.mouse-x); }
+            else if event.kind == PointerEventKind.up && root.dragging {
+                root.dragging = false; root.holding = true; root.committed(root.drag-value);
+            } else if event.kind == PointerEventKind.cancel { root.dragging = false; }
+        }
+        moved => { if root.dragging { root.pick(self.mouse-x); } }
+    }
+}
+
+component MediaPlayer inherits Rectangle {
+    in property <bool> german;
+    in property <string> name;
+    in property <string> title;
+    in property <string> artist;
+    in property <string> album;
+    in property <PlayerData> data;
+    in property <float> position;
+    in property <image> artwork;
+    in property <string> image-status;
+    in property <string> error;
+    in property <bool> allowed;
+    in property <bool> can-browse;
+    in property <[ControlItem]> controls;
+    in property <[ControlItem]> transport;
+    in property <[ResultItem]> results;
+    in property <[ResultItem]> groups;
+    in property <string> result-message;
+    in-out property <string> section: "player";
+    in-out property <bool> query-busy;
+    in-out property <string> query-title;
+    in-out property <[string]> browse-path;
+    in-out property <[string]> browse-titles;
+    in-out property <int> page;
+    callback action(string, string);
+    callback navigate(string, string, string);
+    callback submit(string, [InputItem]);
+    callback virtual-key(string);
+    callback editing(bool);
+    callback close();
+    callback activity();
+    private property <bool> wide: root.width >= 1000px && root.width > root.height;
+    private property <length> margin: root.wide ? 40px : 32px;
+    private property <length> cover-size: root.wide ? min(520px, root.width * 0.40625, root.height - 280px)
+        : min(480px, root.width - 128px, max(160px, root.height - 800px));
+    private property <length> info-width: root.wide ? root.width - 2 * root.margin - root.cover-size - 64px : min(640px, root.width - 2 * root.margin);
+    private property <length> content-min: root.wide ? 544px : root.cover-size + 32px + 504px;
+    private property <bool> keyboard: false;
+    private property <string> search-text;
+    private property <bool> queue-menu: false;
+    private property <ResultItem> queue-item;
+    private property <bool> query-expired: false;
+    changed query-busy => { if root.query-busy { root.query-expired = false; } }
+    Timer {
+        interval: 130000ms; running: root.query-busy;
+        triggered => { root.query-busy = false; root.query-expired = true; }
+    }
+    background: Palette.page;
+    TouchArea { clicked => { } }
+    pure function clock(seconds: float) -> string {
+        return Math.floor(max(0, seconds) / 60) + ":" + (Math.mod(Math.floor(max(0, seconds)), 60) < 10 ? "0" : "") + Math.mod(Math.floor(max(0, seconds)), 60);
+    }
+    function send(control: ControlItem, value: string) {
+        if control.key != "" && control.enabled && root.allowed { root.action(control.key, value); }
+    }
+    function open-section(value: string) { root.activity(); root.section = value; root.keyboard = false; root.editing(false); }
+    Rectangle {
+        x: root.margin; y: root.margin; width: root.width - 2 * root.margin; height: 64px;
+        PlayerButton {
+            x: 0px; y: 0px;
+            width: 64px; height: 64px;
+            icon: @image-url("../../../assets/icons/chevron-left.svg");
+            label: root.german ? "Zurück" : "Back";
+            clicked => {
+                if root.section == "player" { root.close(); }
+                else { root.open-section("player"); }
+            }
+        }
+        VerticalLayout {
+            x: 80px; y: 0px; height: parent.height; width: parent.width - 160px; alignment: center; spacing: 4px;
+            Text { text: root.name; font-size: 26px; font-weight: 600; color: Palette.text; horizontal-alignment: center; overflow: elide; }
+            Text { text: root.data.source; font-size: 18px; color: Palette.muted; horizontal-alignment: center; overflow: elide; }
+        }
+        PlayerButton {
+            x: parent.width - 64px; y: 0px; width: 64px; height: 64px;
+            icon: Icons.control("more");
+            label: root.german ? "Weitere Funktionen" : "More controls";
+            clicked => { root.open-section("more"); }
+        }
+    }
+    if root.section == "player": Flickable {
+        x: root.margin; y: root.margin + 64px + (root.wide ? 24px : 32px);
+        width: root.width - 2 * root.margin;
+        height: root.height - self.y - root.margin - 88px;
+        content-width: self.width; content-height: max(self.height, root.content-min);
+        Rectangle {
+            x: root.wide ? 0px : (parent.width - root.cover-size) / 2;
+            y: root.wide ? (root.content-min - root.cover-size) / 2 : 0px;
+            width: root.cover-size; height: self.width; border-radius: 20px;
+            background: Palette.surface-alt; clip: true;
+            if root.artwork.width > 0: Image { source: root.artwork; width: parent.width; height: parent.height; image-fit: contain; }
+            if root.artwork.width == 0: Image {
+                source: @image-url("../../../assets/icons/speaker.svg");
+                width: 80px; height: 80px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                colorize: Palette.icon;
+            }
+            if root.artwork.width == 0 && root.image-status != "": Text {
+                x: 24px; y: parent.height - 80px; width: parent.width - 48px;
+                text: root.image-status; color: Palette.muted; font-size: 18px;
+                horizontal-alignment: center; wrap: word-wrap;
+            }
+            // The software renderer clips children rectangularly; these corner masks keep
+            // the approved cover radius identical on macOS and the panel.
+            for corner in 4: Image {
+                source: corner == 0 ? @image-url("../../../assets/icons/artwork-corner.svg")
+                    : corner == 1 ? @image-url("../../../assets/icons/artwork-corner-tr.svg")
+                    : corner == 2 ? @image-url("../../../assets/icons/artwork-corner-br.svg")
+                    : @image-url("../../../assets/icons/artwork-corner-bl.svg");
+                width: 20px; height: 20px;
+                x: corner == 1 || corner == 2 ? parent.width - 20px : 0px;
+                y: corner >= 2 ? parent.height - 20px : 0px;
+                colorize: Palette.page;
+            }
+        }
+        info := Rectangle {
+            x: root.wide ? root.cover-size + 64px : (parent.width - root.info-width) / 2;
+            y: root.wide ? (root.content-min - self.height) / 2 : root.cover-size + 32px;
+            width: root.info-width; height: root.wide ? 496px : 504px;
+            Rectangle {
+                x: 0px; y: 0px; width: parent.width; height: 216px; clip: true;
+                Text { x: 0px; y: 0px; width: parent.width; height: 24px; text: root.data.status; font-size: 18px; color: Palette.accent; overflow: elide; }
+                track-title := Text {
+                    x: 0px; y: 32px; width: parent.width;
+                    height: min(self.preferred-height, root.wide ? 100px : 92px);
+                    text: root.title != "" ? root.title : root.data.state == "off" ? (root.german ? "Bereit für Musik" : "Ready for music") : (root.german ? "Keine Titelinformation" : "No track information");
+                    font-size: root.wide ? 42px : 38px; font-weight: 600; color: Palette.text;
+                    wrap: word-wrap; overflow: elide;
+                }
+                if root.artist != "": Text { x: 0px; y: track-title.y + track-title.height + 8px; width: parent.width; height: 36px; text: root.artist; font-size: root.wide ? 28px : 26px; color: Palette.muted; overflow: elide; }
+                if root.album != "": Text { x: 0px; y: track-title.y + track-title.height + (root.artist != "" ? 52px : 8px); width: parent.width; height: 28px; text: root.album; font-size: 20px; color: Palette.muted; overflow: elide; }
+            }
+            if root.data.duration > 0 && root.data.position-known: Rectangle {
+                x: 0px; y: 232px; height: 72px; width: parent.width;
+                seek := PlayerSlider {
+                    x: 0px; y: 0px;
+                    width: parent.width; value: root.position; maximum: root.data.duration;
+                    enabled: root.data.can-seek && root.allowed;
+                    label: root.german ? "Wiedergabeposition" : "Playback position";
+                    committed(value) => { root.action("media_seek", value); }
+                }
+                Text { x: 0px; y: 48px; text: root.clock(seek.shown); font-size: 18px; color: Palette.muted; }
+                Text { x: 0px; y: 48px; width: parent.width; text: "−" + root.clock(root.data.duration - seek.shown); horizontal-alignment: right; font-size: 18px; color: Palette.muted; }
+            }
+            Rectangle {
+                y: 320px; height: 104px; width: min(440px, parent.width); x: (parent.width - self.width) / 2;
+                PlayerButton {
+                    x: 0px; y: 24px; visible: parent.width >= 440px && root.data.shuffle.key != "";
+                    icon: Icons.control("shuffle"); label: root.data.shuffle.label;
+                    selected: root.data.shuffle.value == "true";
+                    enabled: root.allowed && root.data.shuffle.enabled;
+                    clicked => { root.send(root.data.shuffle, root.data.shuffle.value == "true" ? "false" : "true"); }
+                }
+                PlayerButton {
+                    x: (parent.width - 104px) / 2 - 88px; y: 20px; width: 64px; height: 64px;
+                    visible: root.data.previous.key != ""; icon: Icons.control("previous"); icon-size: 32px;
+                    label: root.data.previous.label; enabled: root.allowed && root.data.previous.enabled;
+                    clicked => { root.send(root.data.previous, "null"); }
+                }
+                PlayerButton {
+                    x: (parent.width - self.width) / 2; y: 0px; primary: true;
+                    visible: root.data.primary.key != ""; icon: Icons.control(root.data.primary.icon-key);
+                    label: root.data.primary.label; enabled: root.allowed && root.data.primary.enabled;
+                    clicked => { root.send(root.data.primary, "null"); }
+                }
+                PlayerButton {
+                    x: (parent.width + 104px) / 2 + 24px; y: 20px; width: 64px; height: 64px;
+                    visible: root.data.next.key != ""; icon: Icons.control("next"); icon-size: 32px;
+                    label: root.data.next.label; enabled: root.allowed && root.data.next.enabled;
+                    clicked => { root.send(root.data.next, "null"); }
+                }
+                PlayerButton {
+                    x: parent.width - 56px; y: 24px; visible: parent.width >= 440px && root.data.repeat.key != "";
+                    icon: Icons.control("repeat"); label: root.data.repeat.label + " · " + root.data.repeat.value;
+                    selected: root.data.repeat.value == "all" || root.data.repeat.value == "one";
+                    enabled: root.allowed && root.data.repeat.enabled;
+                    clicked => { root.send(root.data.repeat, root.data.repeat.value == "off" ? "all" : root.data.repeat.value == "all" ? "one" : "off"); }
+                    if root.data.repeat.value == "one": Text { text: "1"; x: 40px; y: 2px; color: Palette.page; font-size: 16px; }
+                }
+            }
+            Rectangle {
+                x: 0px; y: 440px; width: parent.width; height: 56px;
+                PlayerButton {
+                    x: 0px; y: 0px;
+                    visible: root.data.mute.key != ""; surface: true;
+                    selected: root.data.mute.value == "true";
+                    icon: Icons.control(root.data.mute.value == "true" ? "mute" : "volume");
+                    label: root.data.mute.value == "true" ? (root.german ? "Stummschaltung aufheben" : "Unmute") : root.data.mute.label;
+                    enabled: root.allowed && root.data.mute.enabled;
+                    clicked => { root.send(root.data.mute, root.data.mute.value == "true" ? "false" : "true"); }
+                }
+                volume-slider := PlayerSlider {
+                    visible: root.data.volume.key != "";
+                    x: 72px; y: 0px; width: parent.width - 144px;
+                    value: root.data.volume.value.to-float(); known: root.data.volume.value != "";
+                    enabled: root.allowed && root.data.volume.enabled;
+                    label: root.german ? "Lautstärke" : "Volume";
+                    committed(value) => { root.send(root.data.volume, value); }
+                }
+                if root.data.volume.key != "": Text {
+                    x: parent.width - 56px; y: 0px; width: 56px; height: parent.height;
+                    text: root.data.volume.value == "" ? "—" : Math.round(volume-slider.shown) + " %";
+                    color: Palette.text; font-size: 20px; horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+        }
+    }
+    if root.section == "player": HorizontalLayout {
+        x: root.margin; y: root.height - root.margin - self.height;
+        width: root.width - 2 * root.margin; height: root.wide ? 56px : 64px; spacing: 16px;
+        PlayerFooterButton {
+            height: parent.height;
+            label: root.german ? "Mediathek" : "Library"; icon: Icons.control("browse");
+            enabled: root.allowed && (root.can-browse || root.data.can-search);
+            clicked => { root.open-section("library"); if root.can-browse && root.results.length == 0 { root.navigate("library_root", "{}", ""); } }
+        }
+        PlayerFooterButton {
+            height: parent.height;
+            label: root.german ? "Quelle" : "Source"; icon: Icons.control("source"); enabled: root.data.can-source;
+            clicked => { root.open-section("source"); }
+        }
+        PlayerFooterButton {
+            height: parent.height;
+            label: root.german ? "Räume" : "Rooms"; icon: Icons.control("group"); enabled: root.data.can-group;
+            clicked => { root.open-section("group"); }
+        }
+    }
+    if root.section != "player": Rectangle {
+        x: root.margin; y: root.margin + 88px; width: root.width - 2 * root.margin;
+        height: root.height - self.y - root.margin - 104px - (root.keyboard ? 260px : 0px);
+        Flickable {
+            width: parent.width; height: parent.height;
+            content-width: self.width; content-height: body.preferred-height;
+            body := VerticalLayout {
+                width: parent.width; spacing: 16px;
+                if root.section != "library": Text { text: root.section == "source" ? (root.german ? "Quelle" : "Source") : root.section == "group" ? (root.german ? "Räume" : "Rooms") : (root.german ? "Weitere Funktionen" : "More controls"); color: Palette.text; font-size: 32px; font-weight: 600; }
+                if root.section == "library": HorizontalLayout {
+                    height: 56px; spacing: 16px;
+                    Text { text: root.german ? "Mediathek" : "Library"; color: Palette.text; font-size: 32px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                    PlayerButton { surface: true; icon: @image-url("../../../assets/icons/chevron-left.svg"); label: root.german ? "Eine Ebene zurück" : "Up one level"; enabled: !root.query-busy && root.browse-path.length > 1; clicked => { root.navigate("library_back", "", ""); } }
+                    PlayerButton { surface: true; icon: @image-url("../../../assets/icons/home-outline.svg"); label: root.german ? "Start der Mediathek" : "Library home"; enabled: root.can-browse && !root.query-busy; clicked => { root.navigate("library_root", "{}", ""); } }
+                }
+                if root.section == "library" && root.data.can-search: HorizontalLayout {
+                    spacing: 16px;
+                    Rectangle {
+                        height: 60px; background: Palette.surface-alt; border-radius: 14px;
+                        if root.search-text == "": Text {
+                            x: 16px; y: 0px; width: parent.width - 32px; height: parent.height;
+                            text: root.german ? "Musik, Alben, Sender suchen" : "Search music, albums, stations";
+                            font-size: 22px; color: Palette.placeholder; vertical-alignment: center; overflow: elide;
+                        }
+                        search := TextInput {
+                            x: 16px; width: parent.width - 32px; height: parent.height;
+                            text <=> root.search-text; font-size: 22px; color: Palette.text; single-line: true;
+                            accessible-label: root.german ? "Mediathek durchsuchen" : "Search library";
+                            changed has-focus => { if self.has-focus { root.keyboard = true; } }
+                            accepted => { if root.search-text != "" { root.navigate("media_search", root.search-text, root.search-text); root.keyboard = false; } }
+                        }
+                    }
+                    ActionButton { width: 140px; label: root.german ? "Suchen" : "Search"; icon: Icons.control("search"); enabled: !root.query-busy && root.search-text != ""; clicked => { root.navigate("media_search", root.search-text, root.search-text); root.keyboard = false; } }
+                }
+                if root.section == "library" && root.query-title != "": Text { text: root.query-title; color: Palette.muted; font-size: 22px; wrap: word-wrap; }
+                if root.query-busy: Text { text: root.german ? "Medien werden geladen …" : "Loading media…"; color: Palette.muted; font-size: 22px; }
+                if root.query-expired: Text { text: root.german ? "Keine Antwort erhalten. Bitte erneut versuchen." : "No response. Please try again."; color: Palette.error; font-size: 22px; wrap: word-wrap; }
+                if root.section == "library" && !root.query-busy: Text { text: root.result-message; color: Palette.muted; font-size: 20px; wrap: word-wrap; }
+                if root.section == "library" && !root.query-busy: Rectangle {
+                    private property <int> columns: root.wide ? 3 : root.width < 600px ? 1 : 2;
+                    private property <length> card-width: (self.width - (self.columns - 1) * 20px) / self.columns;
+                    private property <length> art-height: min(root.wide ? 200px : 240px, self.card-width);
+                    height: Math.ceil(min(6, max(0, root.results.length - root.page * 6)) / self.columns) * (self.art-height + 120px);
+                    for offset in min(6, max(0, root.results.length - root.page * 6)): Rectangle {
+                        private property <ResultItem> item: root.results[root.page * 6 + offset];
+                        accessible-role: button; accessible-label: item.title;
+                        accessible-enabled: root.allowed && item.action != "";
+                        accessible-action-default => { if root.allowed && item.action != "" { if item.action == "media_browse" { root.navigate(item.action, item.argument, item.title); } else { root.action(item.action, item.argument); } } }
+                        x: Math.mod(offset, parent.columns) * (parent.card-width + 20px);
+                        y: Math.floor(offset / parent.columns) * (parent.art-height + 120px);
+                        width: parent.card-width; height: parent.art-height + 100px;
+                        border-radius: 14px; background: Palette.surface-alt; clip: true;
+                        Rectangle {
+                            x: 0px; y: 0px; height: parent.height - 100px; width: parent.width; background: Palette.surface;
+                            if item.thumbnail.width > 0: Image { source: item.thumbnail; width: parent.width; height: parent.height; image-fit: contain; }
+                            if item.thumbnail.width == 0: Image { source: Icons.control(item.action == "media_browse" ? "browse" : "play"); width: 64px; height: 64px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; colorize: Palette.icon; }
+                            TouchArea { enabled: root.allowed && item.action != ""; clicked => { if item.action == "media_browse" { root.navigate(item.action, item.argument, item.title); } else { root.action(item.action, item.argument); } } }
+                        }
+                        HorizontalLayout {
+                            y: parent.height - 100px; height: 100px;
+                            padding: 12px; spacing: 8px;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                VerticalLayout { alignment: center; spacing: 6px;
+                                    Text { text: item.title; color: Palette.text; font-size: 24px; overflow: elide; }
+                                    Text { text: item.subtitle; color: Palette.muted; font-size: 18px; overflow: elide; }
+                                }
+                                TouchArea { enabled: root.allowed && item.action != ""; clicked => { if item.action == "media_browse" { root.navigate(item.action, item.argument, item.title); } else { root.action(item.action, item.argument); } } }
+                            }
+                            if item.secondary-action != "": PlayerButton {
+                                icon: Icons.control("play"); surface: true; enabled: root.allowed;
+                                label: root.german ? "Wiedergeben" : "Play";
+                                clicked => { root.action(item.secondary-action, item.secondary-argument); }
+                            }
+                            if root.data.can-enqueue && (item.action == "media_play_item" || item.secondary-action == "media_play_item"): PlayerButton {
+                                icon: Icons.control("more"); surface: true; enabled: root.allowed;
+                                label: root.german ? "Warteschlangenoptionen" : "Queue options";
+                                clicked => { root.queue-item = item; root.queue-menu = true; }
+                            }
+                        }
+                    }
+                }
+                if root.section == "library" && root.results.length > 6 && !root.query-busy: HorizontalLayout {
+                    spacing: 16px;
+                    ActionButton { label: root.german ? "Vorherige Seite" : "Previous page"; enabled: root.page > 0; clicked => { root.page -= 1; } }
+                    Text { text: (root.page + 1) + " / " + Math.ceil(root.results.length / 6); color: Palette.muted; font-size: 20px; vertical-alignment: center; }
+                    ActionButton { label: root.german ? "Nächste Seite" : "Next page"; enabled: (root.page + 1) * 6 < root.results.length; clicked => { root.page += 1; } }
+                }
+                if root.section != "library": VerticalLayout {
+                    spacing: 0px;
+                    if root.section == "group": VerticalLayout {
+                        spacing: 12px;
+                        Text { text: root.german ? "Player zur Gruppe hinzufügen. HA prüft die Kompatibilität." : "Add players to the group. HA checks compatibility."; color: Palette.muted; font-size: 20px; wrap: word-wrap; }
+                        for item in root.groups: ActionButton {
+                            height: 72px; label: item.title + " · " + item.subtitle; icon: Icons.control("group");
+                            enabled: root.allowed && item.action != "";
+                            clicked => { root.action(item.action, item.argument); }
+                        }
+                        if root.groups.length == 0: Text { text: root.german ? "Keine weiteren Player verfügbar" : "No other players available"; color: Palette.muted; font-size: 22px; }
+                    }
+                    for control in root.controls: Rectangle {
+                      height: show ? card.preferred-height + 16px : 0px;
+                      private property <bool> show: root.section == "source" ? control.key == "media_source"
+                            : root.section == "group" ? control.key == "media_unjoin"
+                            : control.key != "media_source" && control.key != "media_join" && control.key != "media_unjoin" && control.key != "media_volume" && control.key != "media_mute" && control.key != "media_browse" && (root.info-width < 440px || (control.key != "media_shuffle" && control.key != "media_repeat")) && control.key != "media_search";
+                      card := EntityControlCard {
+                        y: 8px; height: self.preferred-height;
+                        visible: parent.show;
+                        item: control; german: root.german; allow-actions: root.allowed;
+                        action(key, value) => { root.action(key, value); }
+                        submit(key, fields) => { root.submit(key, fields); }
+                        virtual-key(key) => { root.virtual-key(key); }
+                        editing-changed(value) => { root.editing(value); }
+                      }
+                    }
+                    if root.section == "more": VerticalLayout {
+                        spacing: 0px;
+                        for control in root.transport: Rectangle {
+                          private property <bool> show: control.key == "media_stop" || control.key == "media_power_off";
+                          height: show ? extra-card.preferred-height + 16px : 0px;
+                          extra-card := EntityControlCard {
+                            y: 8px; height: self.preferred-height; visible: parent.show;
+                            item: control; german: root.german; allow-actions: root.allowed;
+                            action(key, value) => { root.action(key, value); }
+                          }
+                        }
+                    }
+                }
+                if root.error != "": Text { text: root.error; color: Palette.error; font-size: 22px; wrap: word-wrap; }
+            }
+        }
+    }
+    if root.section != "player": Rectangle {
+        x: root.margin; y: root.height - root.margin - 88px; width: root.width - 2 * root.margin;
+        height: 88px; background: Palette.surface-alt; border-radius: 16px;
+        Image { source: root.artwork; image-fit: contain; x: 12px; y: 12px; width: 64px; height: 64px; }
+        Text { x: 92px; width: parent.width - 260px; height: parent.height; text: root.title == "" ? root.data.status : root.title; color: Palette.text; font-size: 24px; vertical-alignment: center; overflow: elide; }
+        PlayerButton { x: parent.width - 152px; y: 16px; icon: Icons.control(root.data.primary.icon-key); label: root.data.primary.label; enabled: root.allowed && root.data.primary.enabled; visible: root.data.primary.key != ""; clicked => { root.send(root.data.primary, "null"); } }
+        PlayerButton { x: parent.width - 72px; y: 16px; icon: Icons.control("expand"); label: root.german ? "Player öffnen" : "Open player"; clicked => { root.open-section("player"); } }
+    }
+    if root.keyboard: VirtualKeyboard { y: root.height - root.margin - 88px - self.height; width: root.width; german: root.german; key-pressed(value) => { root.virtual-key(value); } }
+    if root.queue-menu: Rectangle {
+        background: #00000066;
+        TouchArea { clicked => { root.queue-menu = false; } }
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: min(520px, parent.width - 64px); height: min(480px, parent.height - 32px);
+            background: Palette.surface; border-radius: 20px;
+            Flickable {
+              width: parent.width; height: parent.height;
+              content-width: self.width; content-height: queue-body.preferred-height;
+              queue-body := VerticalLayout {
+                width: parent.width;
+                padding: 24px; spacing: 16px;
+                Text { text: root.queue-item.title; color: Palette.text; font-size: 26px; overflow: elide; }
+                for mode in ["play", "next", "add", "replace"]: ActionButton {
+                    label: mode == "play" ? (root.german ? "Jetzt wiedergeben" : "Play now") : mode == "next" ? (root.german ? "Als Nächstes" : "Play next") : mode == "add" ? (root.german ? "Zur Warteschlange hinzufügen" : "Add to queue") : (root.german ? "Warteschlange ersetzen" : "Replace queue");
+                    enabled: root.allowed;
+                    clicked => { root.navigate("enqueue", root.queue-item.secondary-action == "media_play_item" ? root.queue-item.secondary-argument : root.queue-item.argument, mode); root.queue-menu = false; }
+                }
+                ActionButton { label: root.german ? "Abbrechen" : "Cancel"; clicked => { root.queue-menu = false; } }
+              }
+            }
+        }
+    }
+    if root.section == "player" && root.error != "": Rectangle {
+        x: root.margin; y: root.height - root.margin - 140px; width: root.width - 2 * root.margin; height: 56px;
+        background: Palette.danger-surface; border-radius: 12px;
+        Text { text: root.error; color: Palette.on-danger; font-size: 20px; x: 16px; width: parent.width - 32px; height: parent.height; vertical-alignment: center; overflow: elide; }
+    }
+}
+
 export component MainWindow inherits Window {
+    in property <[ResultItem]> media-groups;
+    in-out property <int> media-page: 0;
     default-font-family: "Inter";
     in property <[TileItem]> tiles: [];
     in property <[TileItem]> favorites: [];
@@ -1321,6 +1850,13 @@ export component MainWindow inherits Window {
     in property <string> media-artist;
     in property <string> media-album;
     in property <string> media-timing;
+    in property <PlayerData> player-data;
+    in-out property <string> media-section: "player";
+    in-out property <bool> media-query-busy: false;
+    in-out property <int> media-query-generation: 0;
+    in-out property <string> media-query-title;
+    in-out property <[string]> media-browse-path;
+    in-out property <[string]> media-browse-titles;
     in property <image> entity-image;
     in property <string> image-status;
     in-out property <bool> editing-controls: false;
@@ -1357,8 +1893,10 @@ export component MainWindow inherits Window {
     // Entity, action key (`level`, `option`, `lock`, `unlock`, `play_pause`, `next`, `previous`,
     // `trigger`, `arm_*`, `disarm`, `refresh_camera`) and its argument (a value, an option or a code).
     callback detail-action(string, string, string);
+    callback media-query(string, string, string, int);
     callback control-submit(string, string, [InputItem]);
     callback virtual-key(string);
+    callback media-navigate(string, string, string);
     callback forget-setup();
     callback toggle-language();
     // "portrait", "landscape" or "flip" (turn the screen upside down).
@@ -1417,7 +1955,7 @@ export component MainWindow inherits Window {
             }
         }
     }
-    if !boot-screen && root.pairing-stage == "": VerticalLayout {
+    if !boot-screen && root.pairing-stage == "" && !(root.details-open && root.details-data.control == "media" && root.use-entity-controls): VerticalLayout {
         spacing: 0px;
         padding: landscape ? 24px : 20px;
         padding-top: 0px;
@@ -1778,7 +2316,35 @@ export component MainWindow inherits Window {
         }
     }
 
-    if details-open: Rectangle {
+    if details-open && root.details-data.control == "media" && root.use-entity-controls: MediaPlayer {
+        width: root.width; height: root.height;
+        german: root.german;
+        name: root.details-data.name;
+        title: root.media-title; artist: root.media-artist; album: root.media-album;
+        data: root.player-data; position: root.media-position;
+        artwork: root.entity-image; image-status: root.image-status;
+        error: root.entity-error;
+        allowed: root.controls-available;
+        controls: root.entity-controls; transport: root.transport-controls;
+        results: root.entity-results; result-message: root.entity-result-message;
+        groups: root.media-groups;
+        can-browse: root.media-can-browse;
+        section <=> root.media-section;
+        query-busy <=> root.media-query-busy;
+        query-title <=> root.media-query-title;
+        browse-path <=> root.media-browse-path;
+        browse-titles <=> root.media-browse-titles;
+        page <=> root.media-page;
+        close => { root.dismiss-details(); }
+        action(key, value) => { root.activity(); root.detail-action(root.details-data.entity-id, "entity:" + key, value); }
+        submit(key, fields) => { root.control-submit(root.details-data.entity-id, key, fields); }
+        virtual-key(key) => { root.virtual-key(key); }
+        navigate(key, argument, title) => { root.activity(); root.media-navigate(key, argument, title); }
+        activity => { root.activity(); }
+        editing(value) => { root.editing-controls = value; }
+    }
+
+    if details-open && !(root.details-data.control == "media" && root.use-entity-controls): Rectangle {
         background: #00000066;
         TouchArea {
             clicked => { root.dismiss-details(); }

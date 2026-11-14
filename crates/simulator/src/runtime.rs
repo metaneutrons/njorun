@@ -326,7 +326,11 @@ fn connected(
                     });
                 });
             }
-            Ok(command @ (RuntimeCommand::Tap(_) | RuntimeCommand::Action { .. })) => {
+            Ok(
+                command @ (RuntimeCommand::Tap(_)
+                | RuntimeCommand::Action { .. }
+                | RuntimeCommand::MediaQuery { .. }),
+            ) => {
                 dispatch_command(command, core, &mut connection, events, &mut pending_calls)?;
             }
             Err(TryRecvError::Empty) => {}
@@ -598,6 +602,7 @@ fn discard_actions(commands: &Receiver<RuntimeCommand>) -> Result<bool, ClientEr
                 RuntimeCommand::FetchImage { .. }
                 | RuntimeCommand::Tap(_)
                 | RuntimeCommand::Action { .. }
+                | RuntimeCommand::MediaQuery { .. }
                 | RuntimeCommand::SettingsApplied(_),
             ) => {}
             Err(TryRecvError::Empty) => return Ok(false),
@@ -605,7 +610,21 @@ fn discard_actions(commands: &Receiver<RuntimeCommand>) -> Result<bool, ClientEr
     }
 }
 
-type PendingCalls = BTreeMap<u64, (String, bool, Instant)>;
+enum PendingCall {
+    Action {
+        entity_id: String,
+        response_required: bool,
+        sent: Instant,
+    },
+    MediaQuery {
+        entity_id: String,
+        generation: i32,
+        response_required: bool,
+        sent: Instant,
+    },
+}
+
+type PendingCalls = BTreeMap<u64, PendingCall>;
 
 fn receive_action_result(
     event: &Value,
@@ -614,12 +633,49 @@ fn receive_action_result(
     core: &mut AppCore,
     events: &SyncSender<RuntimeEvent>,
 ) -> Result<(), ClientError> {
-    let Some((entity_id, response, _)) = event["id"].as_u64().and_then(|id| pending.remove(&id))
-    else {
+    let Some(pending_call) = event["id"].as_u64().and_then(|id| pending.remove(&id)) else {
         return Ok(());
     };
+    if let PendingCall::MediaQuery {
+        entity_id,
+        generation,
+        response_required,
+        ..
+    } = pending_call
+    {
+        if event["success"] == true {
+            if response_required {
+                emit(
+                    events,
+                    RuntimeEvent::MediaQueryResult {
+                        entity_id,
+                        generation,
+                        value: event["result"].clone(),
+                    },
+                )?;
+            }
+        } else {
+            emit(
+                events,
+                RuntimeEvent::MediaQueryError {
+                    entity_id,
+                    generation,
+                    message: "Home Assistant rejected the media query".to_owned(),
+                },
+            )?;
+        }
+        return Ok(());
+    }
+    let PendingCall::Action {
+        entity_id,
+        response_required,
+        ..
+    } = pending_call
+    else {
+        unreachable!("media queries returned above");
+    };
     let acknowledgement = if event["success"] == true {
-        if response {
+        if response_required {
             emit(
                 events,
                 RuntimeEvent::ActionResult {
@@ -669,23 +725,53 @@ fn expire_pending_calls(
 ) -> Result<(), ClientError> {
     let expired: Vec<_> = pending
         .iter()
-        .filter(|(_, (_, response, sent))| {
+        .filter(|(_, pending)| {
+            let (response, sent) = match pending {
+                PendingCall::Action {
+                    response_required,
+                    sent,
+                    ..
+                }
+                | PendingCall::MediaQuery {
+                    response_required,
+                    sent,
+                    ..
+                } => (response_required, sent),
+            };
             sent.elapsed() >= Duration::from_secs(if *response { 120 } else { 20 })
         })
         .map(|(id, _)| *id)
         .collect();
     for id in expired {
-        if let Some((entity_id, _, _)) = pending.remove(&id) {
+        if let Some(pending_call) = pending.remove(&id) {
             connection.forget_request(id);
             let message = "Home Assistant did not answer".to_owned();
-            let _ = core.acknowledge(
-                &entity_id,
-                ActionAcknowledgement::Rejected {
-                    reason: message.clone(),
-                },
-            );
-            emit(events, RuntimeEvent::ActionError { entity_id, message })?;
-            emit(events, RuntimeEvent::Dashboard(core.dashboard().clone()))?;
+            match pending_call {
+                PendingCall::MediaQuery {
+                    entity_id,
+                    generation,
+                    ..
+                } => {
+                    emit(
+                        events,
+                        RuntimeEvent::MediaQueryError {
+                            entity_id,
+                            generation,
+                            message,
+                        },
+                    )?;
+                }
+                PendingCall::Action { entity_id, .. } => {
+                    let _ = core.acknowledge(
+                        &entity_id,
+                        ActionAcknowledgement::Rejected {
+                            reason: message.clone(),
+                        },
+                    );
+                    emit(events, RuntimeEvent::ActionError { entity_id, message })?;
+                    emit(events, RuntimeEvent::Dashboard(core.dashboard().clone()))?;
+                }
+            }
         }
     }
     Ok(())
@@ -705,6 +791,19 @@ fn dispatch_command(
         RuntimeCommand::Action { entity_id, action } => {
             dispatch_action(&entity_id, &action, core, connection, events, pending_calls)
         }
+        RuntimeCommand::MediaQuery {
+            entity_id,
+            action,
+            generation,
+        } => dispatch_media_query(
+            &entity_id,
+            &action,
+            generation,
+            core,
+            connection,
+            events,
+            pending_calls,
+        ),
         RuntimeCommand::FetchImage { .. }
         | RuntimeCommand::SettingsApplied(_)
         | RuntimeCommand::Stop => Ok(()),
@@ -732,12 +831,56 @@ fn dispatch_action(
     events: &SyncSender<RuntimeEvent>,
     pending_calls: &mut PendingCalls,
 ) -> Result<(), ClientError> {
+    if matches!(action, DetailAction::Entity { key, .. } if matches!(key.as_str(), "media_browse" | "media_search"))
+    {
+        return emit(
+            events,
+            RuntimeEvent::ActionError {
+                entity_id: entity_id.to_owned(),
+                message: "Media queries require a query generation".to_owned(),
+            },
+        );
+    }
     match core.request_action(entity_id, action) {
         Ok(tap) => send_tap(tap, core, connection, events, pending_calls)?,
         Err(error) => emit(
             events,
             RuntimeEvent::ActionError {
                 entity_id: entity_id.into(),
+                message: error.to_string(),
+            },
+        )?,
+    }
+    Ok(())
+}
+
+fn dispatch_media_query(
+    entity_id: &str,
+    action: &DetailAction,
+    generation: i32,
+    core: &mut AppCore,
+    connection: &mut Connection,
+    events: &SyncSender<RuntimeEvent>,
+    pending_calls: &mut PendingCalls,
+) -> Result<(), ClientError> {
+    if !matches!(action, DetailAction::Entity { key, .. } if matches!(key.as_str(), "media_browse" | "media_search"))
+    {
+        return emit(
+            events,
+            RuntimeEvent::MediaQueryError {
+                entity_id: entity_id.to_owned(),
+                generation,
+                message: "Unsupported media query".into(),
+            },
+        );
+    }
+    match core.request_action(entity_id, action) {
+        Ok(tap) => send_media_query(tap, generation, connection, events, pending_calls)?,
+        Err(error) => emit(
+            events,
+            RuntimeEvent::MediaQueryError {
+                entity_id: entity_id.to_owned(),
+                generation,
                 message: error.to_string(),
             },
         )?,
@@ -758,7 +901,14 @@ fn send_tap(
     emit(events, RuntimeEvent::Dashboard(core.dashboard().clone()))?;
     match connection.send_request(call.payload(&entity_id)) {
         Ok(id) => {
-            pending_calls.insert(id, (entity_id, call.response_required(), Instant::now()));
+            pending_calls.insert(
+                id,
+                PendingCall::Action {
+                    entity_id,
+                    response_required: call.response_required(),
+                    sent: Instant::now(),
+                },
+            );
         }
         Err(error) => {
             let _ = core.acknowledge(
@@ -768,6 +918,55 @@ fn send_tap(
                 },
             );
             emit(events, RuntimeEvent::Dashboard(core.dashboard().clone()))?;
+            if error != ClientError::Limit {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn send_media_query(
+    tap: PrimaryTap,
+    generation: i32,
+    connection: &mut Connection,
+    events: &SyncSender<RuntimeEvent>,
+    pending_calls: &mut PendingCalls,
+) -> Result<(), ClientError> {
+    let Some((entity_id, call)) = tap.into_call() else {
+        return Ok(());
+    };
+    if !call.is_media_query() || !call.response_required() {
+        return emit(
+            events,
+            RuntimeEvent::MediaQueryError {
+                entity_id,
+                generation,
+                message: "Invalid media query action".to_owned(),
+            },
+        );
+    }
+    match connection.send_request(call.payload(&entity_id)) {
+        Ok(id) => {
+            pending_calls.insert(
+                id,
+                PendingCall::MediaQuery {
+                    entity_id,
+                    generation,
+                    response_required: call.response_required(),
+                    sent: Instant::now(),
+                },
+            );
+        }
+        Err(error) => {
+            emit(
+                events,
+                RuntimeEvent::MediaQueryError {
+                    entity_id,
+                    generation,
+                    message: error.to_string(),
+                },
+            )?;
             if error != ClientError::Limit {
                 return Err(error);
             }

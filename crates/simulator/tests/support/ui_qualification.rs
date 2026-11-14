@@ -625,7 +625,12 @@ fn drain_ui_commands(
             Ok(RuntimeCommand::FetchImage { entity_id, path }) => {
                 pending.push_back(RuntimeCommand::FetchImage { entity_id, path });
             }
-            Ok(RuntimeCommand::Tap(_) | RuntimeCommand::Action { .. } | RuntimeCommand::Stop) => {
+            Ok(
+                RuntimeCommand::Tap(_)
+                | RuntimeCommand::Action { .. }
+                | RuntimeCommand::MediaQuery { .. }
+                | RuntimeCommand::Stop,
+            ) => {
                 return Err(PreviewError::UnexpectedCommand);
             }
             Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,

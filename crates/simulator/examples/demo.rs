@@ -6,6 +6,7 @@ use njorun_app_core::{
 use njorun_simulator::{RuntimeCommand, RuntimeEvent, ui};
 use std::{collections::BTreeMap, error::Error, sync::mpsc, thread};
 
+#[allow(clippy::too_many_lines)] // Keep the local fixture worker and its channel lifetime together.
 fn main() -> Result<(), Box<dyn Error>> {
     let orientation = std::env::args().nth(1).unwrap_or_else(|| "portrait".into());
     let (width, height) = match orientation.as_str() {
@@ -91,6 +92,22 @@ fn main() -> Result<(), Box<dyn Error>> {
                     });
                 }
                 RuntimeCommand::SettingsApplied(_) => {}
+                RuntimeCommand::MediaQuery {
+                    entity_id,
+                    generation,
+                    ..
+                } => {
+                    if events
+                        .send(RuntimeEvent::MediaQueryError {
+                            entity_id,
+                            generation,
+                            message: "This fixture has no media library".into(),
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
                 RuntimeCommand::Stop => break,
             }
         }

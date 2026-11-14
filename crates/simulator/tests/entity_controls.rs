@@ -23,6 +23,7 @@ slint::slint! {
         ControlItem,
         InputItem,
         ResultItem,
+        PlayerData,
     } from "../ui/main.slint";
     export {
         MainWindow,
@@ -30,11 +31,14 @@ slint::slint! {
         EntityIcon,
         ControlItem,
         InputItem,
-        ResultItem
+        ResultItem,
+        PlayerData
     }
 }
 
 #[path = "../src/control_adapter.rs"]
+#[allow(dead_code)]
+// This suite exercises entity controls; player-specific paths have their own suite.
 mod control_adapter;
 
 struct TestPlatform {
@@ -503,17 +507,45 @@ fn generated_entity_controls_render_and_preserve_action_values() {
     let mut disabled = fixture(EntityDomain::MediaPlayer, "playing", u64::MAX, false);
     disabled.command_enabled = false;
     control_adapter::render(&ui, Some(&disabled), false);
-    assert_eq!(ui.get_transport_controls().row_count(), 0);
-    assert_eq!(ui.get_seek_controls().row_count(), 0);
+    assert!(
+        ui.get_transport_controls()
+            .iter()
+            .all(|control| !control.enabled)
+    );
+    assert!(
+        ui.get_seek_controls()
+            .iter()
+            .all(|control| !control.enabled)
+    );
     let stale = fixture(EntityDomain::MediaPlayer, "playing", u64::MAX, true);
     control_adapter::render(&ui, Some(&stale), false);
-    assert_eq!(ui.get_transport_controls().row_count(), 0);
-    assert_eq!(ui.get_seek_controls().row_count(), 0);
+    assert!(
+        ui.get_transport_controls()
+            .iter()
+            .all(|control| !control.enabled)
+    );
+    assert!(
+        ui.get_seek_controls()
+            .iter()
+            .all(|control| !control.enabled)
+    );
     let unavailable = fixture(EntityDomain::MediaPlayer, "unavailable", u64::MAX, false);
     control_adapter::render(&ui, Some(&unavailable), false);
-    assert_eq!(ui.get_transport_controls().row_count(), 0);
-    assert_eq!(ui.get_seek_controls().row_count(), 0);
-    assert_eq!(ui.get_entity_controls().row_count(), 0);
+    assert!(
+        ui.get_transport_controls()
+            .iter()
+            .all(|control| !control.enabled)
+    );
+    assert!(
+        ui.get_seek_controls()
+            .iter()
+            .all(|control| !control.enabled)
+    );
+    assert!(
+        ui.get_entity_controls()
+            .iter()
+            .all(|control| !control.enabled)
+    );
     let off = fixture(EntityDomain::MediaPlayer, "off", 128 | 16_384 | 4, false);
     control_adapter::render(&ui, Some(&off), false);
     let off_transport = ui.get_transport_controls();
@@ -600,8 +632,29 @@ fn generated_entity_controls_render_and_preserve_action_values() {
 
     // Response rows from the HA media browse command are represented by ResultItem models.
     control_adapter::render(&ui, Some(&media), false);
-    control_adapter::response(
+    ui.set_details_data(DetailsItem {
+        entity_id: media.entity_id.clone().into(),
+        control: "media".into(),
+        ..DetailsItem::default()
+    });
+    control_adapter::install_media_navigation(&ui);
+    let queries = Rc::new(RefCell::new(Vec::<(String, String, i32)>::new()));
+    let queries_by_callback = Rc::clone(&queries);
+    let query_entity_id = media.entity_id.clone();
+    ui.on_media_query(move |entity_id, key, argument, generation| {
+        assert_eq!(entity_id.as_str(), query_entity_id);
+        queries_by_callback
+            .borrow_mut()
+            .push((key.to_string(), argument.to_string(), generation));
+    });
+    ui.invoke_media_navigate("library_root".into(), "{}".into(), "".into());
+    assert!(ui.get_media_query_busy());
+    let generation = ui.get_media_query_generation();
+    assert_eq!(queries.borrow()[0].0, "entity:media_browse");
+    control_adapter::media_query_response(
         &ui,
+        &media.entity_id,
+        generation,
         &json!({"response":{"title":"Music library","children":[{
             "media_content_id":"library/track-42",
             "media_content_type":"music",
@@ -611,13 +664,57 @@ fn generated_entity_controls_render_and_preserve_action_values() {
         }]}}),
     );
     let results: ModelRc<ResultItem> = ui.get_entity_results();
-    assert_eq!(results.row_count(), 2);
-    assert_eq!(results.row_data(1).unwrap().title.as_str(), "Blue Train");
-    assert_eq!(results.row_data(1).unwrap().action.as_str(), "media_browse");
+    assert!(!ui.get_media_query_busy());
+    assert_eq!(results.row_count(), 1);
+    assert_eq!(results.row_data(0).unwrap().title.as_str(), "Blue Train");
+    assert_eq!(results.row_data(0).unwrap().action.as_str(), "media_browse");
     assert_eq!(
-        results.row_data(1).unwrap().secondary_action.as_str(),
+        results.row_data(0).unwrap().secondary_action.as_str(),
         "media_play_item"
     );
+    let folder = results.row_data(0).unwrap();
+    ui.invoke_media_navigate(folder.action, folder.argument.clone(), folder.title);
+    assert_eq!(ui.get_media_browse_path().row_count(), 2);
+    let folder_generation = ui.get_media_query_generation();
+    control_adapter::media_query_response(
+        &ui,
+        &media.entity_id,
+        generation,
+        &json!({"children":[{"title":"stale root response"}]}),
+    );
+    assert!(
+        ui.get_media_query_busy(),
+        "an older generation cannot complete a newer query"
+    );
+    let calls = emitted.borrow().len();
+    ui.invoke_media_navigate("library_root".into(), "{}".into(), "".into());
+    assert_eq!(
+        emitted.borrow().len(),
+        calls,
+        "in-flight query cannot be replaced"
+    );
+    assert_eq!(
+        queries.borrow().len(),
+        2,
+        "in-flight query cannot be replaced"
+    );
+    control_adapter::media_query_response(
+        &ui,
+        &media.entity_id,
+        folder_generation,
+        &json!({"children":[]}),
+    );
+    assert_eq!(ui.get_entity_result_message(), "No results");
+    ui.invoke_media_navigate("library_back".into(), "".into(), "".into());
+    assert_eq!(ui.get_media_browse_path().row_count(), 1);
+    control_adapter::fail_media_query(&ui);
+    assert!(!ui.get_media_query_busy());
+    ui.invoke_media_navigate("enqueue".into(), folder.argument, "next".into());
+    assert_eq!(
+        serde_json::to_value(emitted.borrow().last().unwrap()).unwrap()["entity"]["argument"]["enqueue"],
+        "next"
+    );
+    ui.set_details_data(DetailsItem::default());
     ui.set_entity_results(ModelRc::default());
     ui.set_entity_result_message("".into());
     ui.set_entity_error("".into());

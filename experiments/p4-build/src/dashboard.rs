@@ -18,8 +18,8 @@ use slint::{ModelRc, SharedString, VecModel};
 use njorun_app_core::problems::ConnectionProblem;
 
 use crate::generated::{
-    ActionItem, ControlItem, DetailsItem, EntityIcon, InputItem, MainWindow, ResultItem, RoomItem,
-    TileItem,
+    ActionItem, ControlItem, DetailsItem, EntityIcon, InputItem, MainWindow, PlayerData,
+    ResultItem, RoomItem, TileItem,
 };
 #[path = "../../../crates/simulator/src/control_adapter.rs"]
 pub(crate) mod control_adapter;
@@ -44,6 +44,10 @@ pub(crate) enum Change {
     Theme,
     Camera(String, Result<CameraFrame, String>),
     ActionResult(String, serde_json::Value),
+    ActionError(String, String),
+    MediaQueryResult(String, i32, serde_json::Value),
+    MediaQueryError(String, i32, String),
+    Thumbnail(usize, String, Result<CameraFrame, String>),
     Updated,
     Rejected,
     DataError,
@@ -60,6 +64,8 @@ pub(crate) enum UiAction {
     DismissDetails,
     /// A control in the details sheet: entity, action key and argument.
     Detail(String, String, String),
+    /// A media library query with the generation of the visible request.
+    MediaQuery(String, String, String, i32),
     /// `portrait`, `landscape` or `flip`.
     Orientation(String),
     /// `light`, `dark` or `automatic`.
@@ -128,6 +134,12 @@ impl Session {
             .send(Command::FetchCamera {
                 entity_id: entity_id.to_owned(),
             })
+            .is_ok()
+    }
+
+    pub(crate) fn fetch_thumbnail(&self, index: usize, path: String) -> bool {
+        self.commands
+            .send(Command::FetchThumbnail { index, path })
             .is_ok()
     }
 
@@ -243,6 +255,9 @@ impl Session {
                     Err(error) => log::warn!(target: "ui", "ignored a state update: {error}"),
                 },
                 Event::ServiceResult { entity_id, result } => {
+                    if let Err(error) = &result {
+                        changes.push(Change::ActionError(entity_id.clone(), error.to_string()));
+                    }
                     if let Ok(value) = &result {
                         if !value.is_null() {
                             changes.push(Change::ActionResult(entity_id.clone(), value.clone()));
@@ -251,6 +266,18 @@ impl Session {
                     self.acknowledge(&entity_id, result.map(|_| ()));
                     changes.push(Change::Updated);
                 }
+                Event::MediaQueryResult {
+                    entity_id,
+                    generation,
+                    result,
+                } => match result {
+                    Ok(value) => {
+                        changes.push(Change::MediaQueryResult(entity_id, generation, value))
+                    }
+                    Err(error) => {
+                        changes.push(Change::MediaQueryError(entity_id, generation, error))
+                    }
+                },
                 Event::Offline(problem) => {
                     self.core.set_connection(ConnectionStatus::Offline);
                     self.deadlines.clear();
@@ -260,6 +287,13 @@ impl Session {
                 Event::Rejected => changes.push(Change::Rejected),
                 Event::Camera { entity_id, result } => {
                     changes.push(Change::Camera(entity_id, result));
+                }
+                Event::Thumbnail {
+                    index,
+                    path,
+                    result,
+                } => {
+                    changes.push(Change::Thumbnail(index, path, result));
                 }
                 Event::UtcOffset(offset) => self.utc_offset = Some(offset),
                 Event::Settings(applied) => changes.push(Change::Settings(applied)),
@@ -343,6 +377,9 @@ impl Session {
 
     /// Runs a details-sheet control such as a slider, a lock button or an option.
     pub(crate) fn detail_action(&mut self, entity_id: &str, key: &str, argument: &str) -> Tap {
+        if matches!(key, "entity:media_browse" | "entity:media_search") {
+            return Tap::Error("Media queries require a query generation".to_owned());
+        }
         let Some(action) = self
             .core
             .dashboard()
@@ -357,6 +394,51 @@ impl Session {
                 log::warn!(target: "ui", "action {key} for {entity_id} not sent: {error}");
                 Tap::Error(error.to_string())
             }
+        }
+    }
+
+    /// Runs a library query independently from a playback action and its acknowledgement timer.
+    pub(crate) fn media_query(
+        &mut self,
+        entity_id: &str,
+        key: &str,
+        argument: &str,
+        generation: i32,
+    ) -> Tap {
+        if !matches!(key, "entity:media_browse" | "entity:media_search") {
+            return Tap::Error("Unsupported media query".to_owned());
+        }
+        let Some(action) = self
+            .core
+            .dashboard()
+            .entity(entity_id)
+            .and_then(|tile| control_adapter::action(tile, key, argument))
+        else {
+            return Tap::Error("Media query is not supported".to_owned());
+        };
+        match self.core.request_action(entity_id, &action) {
+            Ok(tap) => {
+                let Some((entity_id, call)) = tap.into_call() else {
+                    return Tap::Ignored;
+                };
+                if !call.is_media_query() || !call.response_required() {
+                    return Tap::Error("Invalid media query action".to_owned());
+                }
+                if self
+                    .commands
+                    .send(Command::MediaQuery {
+                        entity_id,
+                        call,
+                        generation,
+                    })
+                    .is_err()
+                {
+                    Tap::Error("Could not send the media query".to_owned())
+                } else {
+                    Tap::Sent
+                }
+            }
+            Err(error) => Tap::Error(error.to_string()),
         }
     }
 
@@ -475,6 +557,11 @@ pub(crate) fn render(
     let detail_tile = details.and_then(|id| dashboard.entity(id));
     let previous = ui.get_details_data().entity_id;
     if previous.as_str() != detail_tile.map_or("", |tile| tile.entity_id.as_str()) {
+        control_adapter::invalidate_media_query(ui);
+        ui.set_media_section("player".into());
+        ui.set_media_page(0);
+        ui.set_media_browse_path(ModelRc::default());
+        ui.set_media_browse_titles(ModelRc::default());
         ui.set_editing_controls(false);
         ui.set_entity_error("".into());
         ui.set_entity_results(ModelRc::default());
@@ -487,6 +574,7 @@ pub(crate) fn render(
     }));
     ui.set_details_open(detail_tile.is_some());
     control_adapter::render(ui, detail_tile, german);
+    control_adapter::render_media_groups(ui, Some(dashboard), detail_tile);
 }
 
 /// What the status line says about the Njörun integration; `None` when all is well.

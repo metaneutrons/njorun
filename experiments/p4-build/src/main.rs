@@ -82,6 +82,9 @@ struct D1001Ui {
     clock_label: String,
     camera_image: Option<(String, Image)>,
     camera_in_flight: bool,
+    camera_current_identity: Option<(String, u64)>,
+    camera_request_identity: Option<(String, u64)>,
+    thumbnail_in_flight: Option<(usize, String, std::time::Instant)>,
     camera_last: std::time::Instant,
     camera_monitor_enabled: Arc<AtomicBool>,
     camera_motion_sensitivity: Arc<AtomicU8>,
@@ -992,6 +995,9 @@ impl D1001Ui {
             clock_label: String::new(),
             camera_image: None,
             camera_in_flight: false,
+            camera_current_identity: None,
+            camera_request_identity: None,
+            thumbnail_in_flight: None,
             camera_last: std::time::Instant::now(),
             camera_monitor_enabled: camera_monitor_enabled.clone(),
             camera_motion_sensitivity: camera_motion_sensitivity.clone(),
@@ -1241,8 +1247,17 @@ impl D1001Ui {
                 }
                 dashboard::Change::Camera(entity_id, result) => {
                     self.camera_in_flight = false;
-                    if self.details.as_deref() != Some(entity_id.as_str()) {
-                        self.camera_last = std::time::Instant::now() - CAMERA_REFRESH;
+                    let request_identity = self.camera_request_identity.take();
+                    let current_identity = self.current_camera_identity();
+                    if request_identity.as_ref() != current_identity.as_ref()
+                        || request_identity
+                            .as_ref()
+                            .is_none_or(|(requested_id, _)| requested_id != &entity_id)
+                    {
+                        if current_identity.is_some() {
+                            self.camera_last = std::time::Instant::now() - CAMERA_REFRESH;
+                        }
+                        self.dashboard_dirty = true;
                         continue;
                     }
                     self.camera_last = std::time::Instant::now();
@@ -1276,6 +1291,50 @@ impl D1001Ui {
                         if let Screen::Dashboard(ui) = &self.screen {
                             dashboard::control_adapter::response(ui, &value);
                         }
+                    }
+                }
+                dashboard::Change::ActionError(entity_id, error) => {
+                    if self.details.as_deref() == Some(entity_id.as_str()) {
+                        if let Screen::Dashboard(ui) = &self.screen {
+                            ui.set_entity_error(error.into());
+                        }
+                    }
+                }
+                dashboard::Change::MediaQueryResult(entity_id, generation, value) => {
+                    if let Screen::Dashboard(ui) = &self.screen {
+                        dashboard::control_adapter::media_query_response(
+                            ui, &entity_id, generation, &value,
+                        );
+                    }
+                }
+                dashboard::Change::MediaQueryError(entity_id, generation, error) => {
+                    if let Screen::Dashboard(ui) = &self.screen {
+                        dashboard::control_adapter::media_query_error(
+                            ui, &entity_id, generation, &error,
+                        );
+                    }
+                }
+                dashboard::Change::Thumbnail(index, path, result) => {
+                    if !self
+                        .thumbnail_in_flight
+                        .as_ref()
+                        .is_some_and(|(requested, url, _)| *requested == index && *url == path)
+                    {
+                        continue;
+                    }
+                    self.thumbnail_in_flight = None;
+                    if let (Screen::Dashboard(ui), Ok(frame)) = (&self.screen, result) {
+                        let pixels = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+                            &frame.rgb,
+                            frame.width,
+                            frame.height,
+                        );
+                        dashboard::control_adapter::apply_media_thumbnail(
+                            ui,
+                            index,
+                            &path,
+                            Image::from_rgb8(pixels),
+                        );
                     }
                 }
                 dashboard::Change::Updated => self.dashboard_dirty = true,
@@ -1338,31 +1397,46 @@ impl D1001Ui {
         Ok(())
     }
 
-    /// While a camera's details sheet is open, fetches a new picture every few seconds.
-    fn update_camera(&mut self) {
-        let Some(session) = self.session.as_ref() else {
-            return;
+    fn current_camera_identity(&self) -> Option<(String, u64)> {
+        let entity_id = self.details.as_ref()?;
+        let tile = self
+            .session
+            .as_ref()?
+            .dashboard()
+            .entity(entity_id)
+            .filter(|tile| !tile.is_stale && tile.is_available())?;
+        let identity = match tile.domain {
+            EntityDomain::Camera | EntityDomain::Image => 0,
+            EntityDomain::MediaPlayer => njorun_app_core::media::artwork_identity(tile)?,
+            _ => return None,
         };
-        let camera = self.details.as_deref().filter(|id| {
-            session.dashboard().entity(id).is_some_and(|tile| {
-                !tile.is_stale
-                    && tile.is_available()
-                    && (matches!(tile.domain, EntityDomain::Camera | EntityDomain::Image)
-                        || (tile.domain == EntityDomain::MediaPlayer
-                            && njorun_app_core::controls::attribute(tile, "entity_picture")
-                                .and_then(serde_json::Value::as_str)
-                                .is_some_and(|value| !value.is_empty())))
-            })
-        });
-        let Some(entity_id) = camera else {
-            if self.camera_image.take().is_some() {
-                self.dashboard_dirty = true;
+        Some((entity_id.clone(), identity))
+    }
+
+    /// Fetches the selected camera or media-player image through the authenticated HA proxy.
+    fn update_camera(&mut self) {
+        let target = self.current_camera_identity();
+        if target != self.camera_current_identity {
+            self.camera_current_identity = target.clone();
+            self.camera_image = None;
+            self.camera_last = std::time::Instant::now() - CAMERA_REFRESH;
+            self.dashboard_dirty = true;
+            if let Screen::Dashboard(ui) = &self.screen {
+                ui.set_image_status("".into());
             }
+            self.render_dashboard();
+        }
+        let Some((entity_id, identity)) = target else {
             return;
         };
         if !self.camera_in_flight && self.camera_last.elapsed() >= CAMERA_REFRESH {
-            if session.fetch_camera(entity_id) {
+            if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.fetch_camera(&entity_id))
+            {
                 self.camera_in_flight = true;
+                self.camera_request_identity = Some((entity_id, identity));
                 self.dashboard_dirty = true;
             } else {
                 self.camera_last = std::time::Instant::now();
@@ -1379,6 +1453,17 @@ impl D1001Ui {
         let (Screen::Dashboard(ui), Some(session)) = (&self.screen, &self.session) else {
             return;
         };
+        if self
+            .thumbnail_in_flight
+            .as_ref()
+            .is_none_or(|(_, _, at)| at.elapsed() > Duration::from_secs(15))
+        {
+            if let Some((index, path)) = dashboard::control_adapter::next_media_thumbnail(ui) {
+                if session.fetch_thumbnail(index, path.clone()) {
+                    self.thumbnail_in_flight = Some((index, path, std::time::Instant::now()));
+                }
+            }
+        }
         dashboard::control_adapter::render_media(
             ui,
             self.details
@@ -1509,6 +1594,37 @@ impl D1001Ui {
                             });
                         }
                         self.dashboard_dirty = true;
+                    }
+                }
+                dashboard::UiAction::MediaQuery(entity_id, key, argument, generation) => {
+                    if let Some(session) = self.session.as_mut() {
+                        let outcome = session.media_query(&entity_id, &key, &argument, generation);
+                        if let Screen::Dashboard(ui) = &self.screen {
+                            match outcome {
+                                dashboard::Tap::Error(error) => {
+                                    dashboard::control_adapter::media_query_error(
+                                        ui, &entity_id, generation, &error,
+                                    );
+                                }
+                                dashboard::Tap::Ignored => {
+                                    dashboard::control_adapter::media_query_error(
+                                        ui,
+                                        &entity_id,
+                                        generation,
+                                        "Could not send the media query",
+                                    );
+                                }
+                                dashboard::Tap::Sent | dashboard::Tap::Inspect(_) => {}
+                            }
+                        }
+                        self.dashboard_dirty = true;
+                    } else if let Screen::Dashboard(ui) = &self.screen {
+                        dashboard::control_adapter::media_query_error(
+                            ui,
+                            &entity_id,
+                            generation,
+                            "Home Assistant session is unavailable",
+                        );
                     }
                 }
             }
@@ -1832,7 +1948,11 @@ impl D1001Ui {
             let _ = details.send(dashboard::UiAction::Details(id.to_string()));
         });
         let dismiss = sender.clone();
+        let dismiss_window = ui.as_weak();
         ui.on_dismiss_details(move || {
+            if let Some(ui) = dismiss_window.upgrade() {
+                dashboard::control_adapter::invalidate_media_query(&ui);
+            }
             let _ = dismiss.send(dashboard::UiAction::DismissDetails);
         });
         let keyboard_window = ui.as_weak();
@@ -1877,6 +1997,29 @@ impl D1001Ui {
                 argument.to_string(),
             ));
         });
+        let query = sender.clone();
+        let query_window = ui.as_weak();
+        ui.on_media_query(move |entity_id, key, argument, generation| {
+            if query
+                .send(dashboard::UiAction::MediaQuery(
+                    entity_id.to_string(),
+                    key.to_string(),
+                    argument.to_string(),
+                    generation,
+                ))
+                .is_err()
+            {
+                if let Some(ui) = query_window.upgrade() {
+                    dashboard::control_adapter::media_query_error(
+                        &ui,
+                        entity_id.as_ref(),
+                        generation,
+                        "Could not queue the media query",
+                    );
+                }
+            }
+        });
+        dashboard::control_adapter::install_media_navigation(ui);
     }
 
     fn render(&mut self) -> Result<(), String> {

@@ -18,6 +18,7 @@ use njorun_app_core::{
 use serde::de::{DeserializeOwned, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
+use url::Url;
 
 use njorun_app_core::problems::ConnectionProblem;
 
@@ -51,6 +52,8 @@ const REGISTRY_EVENTS: [&str; 3] = [
 const RESYNC_DEBOUNCE: Duration = Duration::from_secs(3);
 const CAMERA_WIDTH: u16 = 800;
 const CAMERA_HEIGHT: u16 = 600;
+const THUMBNAIL_WIDTH: u16 = 160;
+const THUMBNAIL_HEIGHT: u16 = 160;
 const MAX_NAME_CHARS: usize = 128;
 const MAX_STATE_CHARS: usize = 256;
 const MAX_ICON_CHARS: usize = 64;
@@ -82,8 +85,18 @@ pub(crate) enum Event {
         entity_id: String,
         result: Result<Value, String>,
     },
+    MediaQueryResult {
+        entity_id: String,
+        generation: i32,
+        result: Result<Value, String>,
+    },
     Camera {
         entity_id: String,
+        result: Result<CameraFrame, String>,
+    },
+    Thumbnail {
+        index: usize,
+        path: String,
         result: Result<CameraFrame, String>,
     },
     Offline(ConnectionProblem),
@@ -112,9 +125,30 @@ pub(crate) enum Command {
     Backlight(njorun_app_core::live::Backlight),
     /// Fetch one picture from a camera entity.
     FetchCamera { entity_id: String },
+    /// Fetch a same-origin media thumbnail for one visible result row.
+    FetchThumbnail { index: usize, path: String },
     CallService {
         entity_id: String,
         call: ServiceCall,
+    },
+    MediaQuery {
+        entity_id: String,
+        call: ServiceCall,
+        generation: i32,
+    },
+}
+
+enum PendingCall {
+    Action {
+        entity_id: String,
+        response_required: bool,
+        sent: Instant,
+    },
+    MediaQuery {
+        entity_id: String,
+        generation: i32,
+        response_required: bool,
+        sent: Instant,
     },
 }
 
@@ -201,9 +235,27 @@ fn fail_commands_for(wait: Duration, commands: &Receiver<Command>, events: &Send
                     result: Err("Home Assistant is offline".to_owned()),
                 });
             }
+            Ok(Command::MediaQuery {
+                entity_id,
+                generation,
+                ..
+            }) => {
+                let _ = events.send(Event::MediaQueryResult {
+                    entity_id,
+                    generation,
+                    result: Err("Home Assistant is offline".to_owned()),
+                });
+            }
             Ok(Command::FetchCamera { entity_id }) => {
                 let _ = events.send(Event::Camera {
                     entity_id,
+                    result: Err("Home Assistant is offline".to_owned()),
+                });
+            }
+            Ok(Command::FetchThumbnail { index, path }) => {
+                let _ = events.send(Event::Thumbnail {
+                    index,
+                    path,
                     result: Err("Home Assistant is offline".to_owned()),
                 });
             }
@@ -285,7 +337,7 @@ fn connect_and_serve(
     let mut resync_at: Option<Instant> = None;
     let mut event_buffer = vec![0_u8; EVENT_BUFFER_BYTES];
     let mut backlog = true;
-    let mut pending: HashMap<u64, (String, bool, Instant)> = HashMap::new();
+    let mut pending: HashMap<u64, PendingCall> = HashMap::new();
     let mut health = Health::new();
     loop {
         match commands.try_recv() {
@@ -322,16 +374,73 @@ fn connect_and_serve(
                 }
                 continue;
             }
+            Ok(Command::FetchThumbnail { index, path }) => {
+                let result = fetch_thumbnail(session, &mut token, &path);
+                if let Err(error) = &result {
+                    log::warn!(target: "thumbnail", "media thumbnail {index} failed: {error}");
+                }
+                if events
+                    .send(Event::Thumbnail {
+                        index,
+                        path,
+                        result,
+                    })
+                    .is_err()
+                {
+                    return Outcome::Stopped;
+                }
+                continue;
+            }
             Ok(Command::CallService { entity_id, call }) => {
                 match send_service(&mut next_id, &entity_id, &call) {
                     Ok(id) => {
-                        pending.insert(id, (entity_id, call.response_required(), Instant::now()));
+                        pending.insert(
+                            id,
+                            PendingCall::Action {
+                                entity_id,
+                                response_required: call.response_required(),
+                                sent: Instant::now(),
+                            },
+                        );
                     }
                     Err(reason) => {
                         log::warn!(target: "ha", "service call for {entity_id} not sent: {reason}");
                         let result = Err(reason);
                         if events
                             .send(Event::ServiceResult { entity_id, result })
+                            .is_err()
+                        {
+                            return Outcome::Stopped;
+                        }
+                    }
+                }
+                continue;
+            }
+            Ok(Command::MediaQuery {
+                entity_id,
+                call,
+                generation,
+            }) => {
+                match send_service(&mut next_id, &entity_id, &call) {
+                    Ok(id) => {
+                        pending.insert(
+                            id,
+                            PendingCall::MediaQuery {
+                                entity_id,
+                                generation,
+                                response_required: call.response_required(),
+                                sent: Instant::now(),
+                            },
+                        );
+                    }
+                    Err(reason) => {
+                        log::warn!(target: "ha", "media query for {entity_id} not sent: {reason}");
+                        if events
+                            .send(Event::MediaQueryResult {
+                                entity_id,
+                                generation,
+                                result: Err(reason),
+                            })
                             .is_err()
                         {
                             return Outcome::Stopped;
@@ -390,17 +499,41 @@ fn connect_and_serve(
                     continue;
                 }
                 if let Some(id) = service_reply_id(&event_buffer[..length]) {
-                    if let Some((entity_id, response_required, sent)) = pending.remove(&id) {
+                    if let Some(pending_call) = pending.remove(&id) {
+                        let (entity_id, response_required, sent) = match &pending_call {
+                            PendingCall::Action {
+                                entity_id,
+                                response_required,
+                                sent,
+                            }
+                            | PendingCall::MediaQuery {
+                                entity_id,
+                                response_required,
+                                sent,
+                                ..
+                            } => (entity_id, response_required, sent),
+                        };
                         let result =
-                            parse_service_reply(&event_buffer[..length], response_required);
+                            parse_service_reply(&event_buffer[..length], *response_required);
                         log::info!(target: "ha", "service reply for {entity_id} after {} ms: {}",
                             sent.elapsed().as_millis(),
                             result.as_ref().map_or_else(String::as_str, |_| "ok")
                         );
-                        if events
-                            .send(Event::ServiceResult { entity_id, result })
-                            .is_err()
-                        {
+                        let event = match pending_call {
+                            PendingCall::Action { entity_id, .. } => {
+                                Event::ServiceResult { entity_id, result }
+                            }
+                            PendingCall::MediaQuery {
+                                entity_id,
+                                generation,
+                                ..
+                            } => Event::MediaQueryResult {
+                                entity_id,
+                                generation,
+                                result,
+                            },
+                        };
+                        if events.send(event).is_err() {
                             return Outcome::Stopped;
                         }
                     }
@@ -433,7 +566,9 @@ fn connect_and_serve(
                         health.applied += 1;
                         if pending
                             .values()
-                            .any(|(entity, _, _)| *entity == state.entity_id)
+                            .any(|pending_call| {
+                                matches!(pending_call, PendingCall::Action { entity_id, .. } if entity_id == &state.entity_id)
+                            })
                         {
                             log::info!(target: "ha", "state {} -> {} (awaited)",
                                 state.entity_id, state.state
@@ -961,13 +1096,22 @@ impl Health {
 }
 
 /// Fails calls Home Assistant never answered; returns false when the receiver is gone.
-fn expire_pending(
-    pending: &mut HashMap<u64, (String, bool, Instant)>,
-    events: &Sender<Event>,
-) -> bool {
+fn expire_pending(pending: &mut HashMap<u64, PendingCall>, events: &Sender<Event>) -> bool {
     let expired: Vec<u64> = pending
         .iter()
-        .filter(|(_, (_, response_required, sent))| {
+        .filter(|(_, pending_call)| {
+            let (response_required, sent) = match pending_call {
+                PendingCall::Action {
+                    response_required,
+                    sent,
+                    ..
+                }
+                | PendingCall::MediaQuery {
+                    response_required,
+                    sent,
+                    ..
+                } => (response_required, sent),
+            };
             let timeout = if *response_required {
                 RESPONSE_REPLY_TIMEOUT
             } else {
@@ -978,13 +1122,29 @@ fn expire_pending(
         .map(|(id, _)| *id)
         .collect();
     for id in expired {
-        if let Some((entity_id, _, _)) = pending.remove(&id) {
-            log::warn!(target: "ha", "service call for {entity_id} timed out");
-            let sent = events.send(Event::ServiceResult {
-                entity_id,
-                result: Err("Home Assistant did not answer".to_owned()),
-            });
-            if sent.is_err() {
+        if let Some(pending_call) = pending.remove(&id) {
+            let event = match pending_call {
+                PendingCall::Action { entity_id, .. } => {
+                    log::warn!(target: "ha", "service call for {entity_id} timed out");
+                    Event::ServiceResult {
+                        entity_id,
+                        result: Err("Home Assistant did not answer".to_owned()),
+                    }
+                }
+                PendingCall::MediaQuery {
+                    entity_id,
+                    generation,
+                    ..
+                } => {
+                    log::warn!(target: "ha", "media query for {entity_id} timed out");
+                    Event::MediaQueryResult {
+                        entity_id,
+                        generation,
+                        result: Err("Home Assistant did not answer".to_owned()),
+                    }
+                }
+            };
+            if events.send(event).is_err() {
                 return false;
             }
         }
@@ -1069,17 +1229,63 @@ fn fetch_camera(
     decode_image(&body)
 }
 
+fn fetch_thumbnail(
+    session: &HomeAssistantSession,
+    token: &mut String,
+    path: &str,
+) -> Result<CameraFrame, String> {
+    let url = same_origin_thumbnail_url(&session.url, path)?;
+    let body = match board::http_get_bearer(&url, token) {
+        Err(board::ERR_REJECTED) => {
+            *token =
+                refresh_access_token(session).map_err(|_| "token refresh failed".to_owned())?;
+            board::http_get_bearer(&url, token)
+        }
+        other => other,
+    }
+    .map_err(|code| format!("request failed: {code}"))?;
+    decode_image_sized(&body, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)
+}
+
+fn same_origin_thumbnail_url(endpoint: &str, path: &str) -> Result<String, String> {
+    if path.is_empty() || path.chars().count() > 2_048 || path.chars().any(char::is_control) {
+        return Err("invalid thumbnail URL".to_owned());
+    }
+    let base = Url::parse(endpoint).map_err(|_| "invalid Home Assistant URL".to_owned())?;
+    let target = Url::parse(path)
+        .or_else(|_| base.join(path))
+        .map_err(|_| "invalid thumbnail URL".to_owned())?;
+    if !matches!(target.scheme(), "http" | "https")
+        || !target.username().is_empty()
+        || target.password().is_some()
+        || target.fragment().is_some()
+        || target.host_str().is_none()
+        || target.origin() != base.origin()
+    {
+        return Err("thumbnail URL is not on the Home Assistant origin".to_owned());
+    }
+    Ok(target.to_string())
+}
+
 fn decode_image(bytes: &[u8]) -> Result<CameraFrame, String> {
+    decode_image_sized(bytes, CAMERA_WIDTH, CAMERA_HEIGHT)
+}
+
+fn decode_image_sized(
+    bytes: &[u8],
+    max_width: u16,
+    max_height: u16,
+) -> Result<CameraFrame, String> {
     if bytes.starts_with(&[0xff, 0xd8]) {
-        decode_jpeg(bytes)
+        decode_jpeg(bytes, max_width, max_height)
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        decode_png(bytes)
+        decode_png(bytes, max_width, max_height)
     } else {
         Err("unsupported image format".to_owned())
     }
 }
 
-fn decode_png(bytes: &[u8]) -> Result<CameraFrame, String> {
+fn decode_png(bytes: &[u8], max_width: u16, max_height: u16) -> Result<CameraFrame, String> {
     let mut decoder = png::Decoder::new_with_limits(
         std::io::Cursor::new(bytes),
         png::Limits {
@@ -1117,8 +1323,8 @@ fn decode_png(bytes: &[u8]) -> Result<CameraFrame, String> {
     let width_usize = usize::try_from(width).map_err(|_| "PNG width overflow".to_owned())?;
     let height_usize = usize::try_from(height).map_err(|_| "PNG height overflow".to_owned())?;
     let scale = width_usize
-        .div_ceil(usize::from(CAMERA_WIDTH))
-        .max(height_usize.div_ceil(usize::from(CAMERA_HEIGHT)))
+        .div_ceil(usize::from(max_width))
+        .max(height_usize.div_ceil(usize::from(max_height)))
         .max(1);
     let output_width = width_usize.div_ceil(scale);
     let output_height = height_usize.div_ceil(scale);
@@ -1177,11 +1383,11 @@ fn decode_png(bytes: &[u8]) -> Result<CameraFrame, String> {
 
 /// Decodes a JPEG at the smallest scale that still fills the sheet, which saves most of the
 /// work and memory for large camera pictures.
-fn decode_jpeg(bytes: &[u8]) -> Result<CameraFrame, String> {
+fn decode_jpeg(bytes: &[u8], max_width: u16, max_height: u16) -> Result<CameraFrame, String> {
     let mut decoder = jpeg_decoder::Decoder::new(bytes);
     decoder.read_info().map_err(|error| error.to_string())?;
     let (width, height) = decoder
-        .scale(CAMERA_WIDTH, CAMERA_HEIGHT)
+        .scale(max_width, max_height)
         .map_err(|error| error.to_string())?;
     let pixels = decoder.decode().map_err(|error| error.to_string())?;
     let format = decoder

@@ -64,23 +64,33 @@ are not additional entity capabilities and are intentionally not duplicated on t
 
 ## Media player
 
-The media detail view supports play/pause/stop, previous/next, power, absolute and relative volume, and mute,
+The full-screen media player supports play/pause/stop, previous/next, power, absolute and relative volume, and mute,
 seeking with elapsed/duration display, artwork, source, sound mode, shuffle and repeat.
-Media browsing and search display bounded results; a browsable, playable album has one
-row with a separate play button. Play-media supports provider content IDs, enqueue modes
+Media browsing and search display up to 200 results in pages of six cover cards; a browsable,
+playable album has separate open and play actions. Back and home retain the provider context.
+Play-media supports provider content IDs, enqueue modes
 and announcements; enqueue and announcement parameters are mutually exclusive under
 HA's schema. Clear queue, joining players and unjoining are also supported. Every action
 requires its matching feature bit. Playback controls remain available while viewing a
-library result. Source, sound mode and repeat use expandable choices.
+library result or waiting for a query. Source and sound mode use expandable choices;
+repeat cycles through off, all and one. Room grouping lists the available players by name.
+Saved-playlist editing and a universal queue list are not part of HA's generic interface.
 
-Position advances locally only while the authoritative state is playing, based on HA's
+The player uses the four shared color families in light/dark and increased-contrast modes.
+Appearance and UI scale remain managed in HA. Unknown volume, mute, shuffle and repeat
+values stay unknown; seeking is shown only with a known positive duration and position.
+
+Position advances locally only while the authoritative state is playing and fresh, based on HA's
 position timestamp and bounded by duration. A submitted action is pending until HA
 acknowledges it. Where HA exposes a reliable target state or attribute, confirmation also
 waits for that observed value; transient/provider-specific operations report receipt only. Browsing,
 search and other response-producing services run asynchronously so state subscriptions
 and heartbeats continue. Timeouts are not retried or replayed after reconnection.
 
-Artwork uses HA's authenticated same-origin media-player proxy. Media playback runs on
+Artwork uses HA's authenticated same-origin media-player proxy and is invalidated on track
+changes. Library thumbnails use same-origin URLs supplied by HA, with placeholders for missing,
+external or failed images; the P4 keeps at most six thumbnails of 160 × 160 pixels.
+Media playback runs on
 the selected HA player; this implementation does not turn the wall tablet into an audio
 output device. HA exposes no universal playback-queue enumeration API, so the panel
 provides supported queue actions rather than inventing a queue list.
