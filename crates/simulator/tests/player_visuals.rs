@@ -875,6 +875,39 @@ fn native_media_player_screens_and_interactions_cover_states_and_palettes() {
         }
     }
 
+    // High interface scales used to push every transport control below the first viewport.
+    // Click the responsive primary button at each supported enlarged scale so this cannot regress
+    // into a visually plausible but unusable player again.
+    for (scaled_ui, scaled_window, scale) in [
+        (&ui_125, &window_125, 1.25_f32),
+        (&ui_150, &window_150, 1.5_f32),
+        (&ui_200, &window_200, 2.0_f32),
+    ] {
+        install_player(scaled_ui, &media, &cover);
+        let actions = Rc::new(RefCell::new(Vec::<String>::new()));
+        let actions_by_callback = Rc::clone(&actions);
+        scaled_ui.on_detail_action(move |_, key, _| {
+            actions_by_callback.borrow_mut().push(key.to_string());
+        });
+        let _ = render(scaled_ui, scaled_window, 800, 1280);
+        let logical_width = 800.0 / scale;
+        let logical_height = 1280.0 / scale;
+        let cover_factor = if logical_height < 900.0 { 0.23 } else { 0.30 };
+        let cover_size = (logical_height * cover_factor)
+            .max(132.0)
+            .min(logical_width - 64.0);
+        click_at(
+            scaled_ui,
+            logical_width / 2.0,
+            128.0 + cover_size + 28.0 + 104.0 + 52.0,
+        );
+        assert_eq!(
+            actions.borrow().as_slice(),
+            ["entity:media_pause"],
+            "primary transport must be visible and clickable at {scale:.0}% scale",
+        );
+    }
+
     // The queue options button opens a real overlay from a result card. A large pixel delta
     // confirms the pointer reached the menu rather than only touching the card surface.
     for scheme in PALETTES {

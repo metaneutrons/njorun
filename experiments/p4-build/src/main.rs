@@ -14,7 +14,7 @@ use njorun_app_core::orientation::Orientation;
 use njorun_app_core::presentation;
 use njorun_app_core::problems::{ConnectionProblem, SetupProblem};
 use njorun_app_core::settings::Settings;
-use njorun_app_core::{AppCore, ConnectionStatus, EntityDomain, RoomId};
+use njorun_app_core::{AppCore, ConnectionStatus, EntityDomain, EntityTile, RoomId};
 use slint::platform::software_renderer::{
     LineBufferProvider, MinimalSoftwareWindow, RenderingRotation, RepaintBufferType, Rgb565Pixel,
 };
@@ -84,6 +84,9 @@ struct D1001Ui {
     camera_in_flight: bool,
     camera_current_identity: Option<(String, u64)>,
     camera_request_identity: Option<(String, u64)>,
+    media_card_image: Option<(String, u64, Image)>,
+    media_card_in_flight: Option<(String, String, u64, std::time::Instant)>,
+    media_card_attempt: Option<(String, String, u64, std::time::Instant)>,
     thumbnail_in_flight: Option<(usize, String, std::time::Instant)>,
     camera_last: std::time::Instant,
     camera_monitor_enabled: Arc<AtomicBool>,
@@ -997,6 +1000,9 @@ impl D1001Ui {
             camera_in_flight: false,
             camera_current_identity: None,
             camera_request_identity: None,
+            media_card_image: None,
+            media_card_in_flight: None,
+            media_card_attempt: None,
             thumbnail_in_flight: None,
             camera_last: std::time::Instant::now(),
             camera_monitor_enabled: camera_monitor_enabled.clone(),
@@ -1315,6 +1321,31 @@ impl D1001Ui {
                     }
                 }
                 dashboard::Change::Thumbnail(index, path, result) => {
+                    if index == MEDIA_CARD_THUMBNAIL {
+                        let Some((entity_id, requested_path, identity, _)) =
+                            self.media_card_in_flight.take()
+                        else {
+                            continue;
+                        };
+                        if requested_path != path
+                            || self.media_card_target().as_ref()
+                                != Some(&(entity_id.clone(), path.clone(), identity))
+                        {
+                            self.dashboard_dirty = true;
+                            continue;
+                        }
+                        if let Ok(frame) = result {
+                            let pixels = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+                                &frame.rgb,
+                                frame.width,
+                                frame.height,
+                            );
+                            self.media_card_image =
+                                Some((entity_id, identity, Image::from_rgb8(pixels)));
+                        }
+                        self.dashboard_dirty = true;
+                        continue;
+                    }
                     if !self
                         .thumbnail_in_flight
                         .as_ref()
@@ -1394,6 +1425,7 @@ impl D1001Ui {
         }
         self.update_clock();
         self.update_camera();
+        self.update_media_card();
         Ok(())
     }
 
@@ -1441,6 +1473,105 @@ impl D1001Ui {
             } else {
                 self.camera_last = std::time::Instant::now();
             }
+        }
+    }
+
+    fn media_card_target(&self) -> Option<(String, String, u64)> {
+        if self.details.is_some() {
+            return None;
+        }
+        let session = self.session.as_ref()?;
+        let dashboard = session.dashboard();
+        let mut candidates: Vec<&EntityTile> = self.selected_room.as_ref().map_or_else(
+            || {
+                session
+                    .settings()
+                    .favorites
+                    .iter()
+                    .filter_map(|entity_id| dashboard.entity(entity_id))
+                    .collect()
+            },
+            |selected| {
+                dashboard
+                    .rooms
+                    .iter()
+                    .find(|room| &room.id == selected)
+                    .into_iter()
+                    .flat_map(|room| &room.entities)
+                    .collect()
+            },
+        );
+        candidates.retain(|tile| {
+            tile.domain == EntityDomain::MediaPlayer
+                && tile.is_available()
+                && !tile.is_stale
+                && njorun_app_core::media::artwork_identity(tile).is_some()
+        });
+        candidates.sort_by_key(|tile| match tile.state_value().unwrap_or("unknown") {
+            "playing" | "buffering" => 0,
+            "paused" => 1,
+            _ => 2,
+        });
+        let tile = candidates.first()?;
+        Some((
+            tile.entity_id.clone(),
+            format!("/api/media_player_proxy/{}", tile.entity_id),
+            njorun_app_core::media::artwork_identity(tile)?,
+        ))
+    }
+
+    fn update_media_card(&mut self) {
+        let Some((entity_id, path, identity)) = self.media_card_target() else {
+            if self.media_card_image.take().is_some() {
+                self.dashboard_dirty = true;
+            }
+            self.media_card_in_flight = None;
+            self.media_card_attempt = None;
+            return;
+        };
+        if self
+            .media_card_image
+            .as_ref()
+            .is_some_and(|(cached_id, cached_identity, _)| {
+                cached_id == &entity_id && *cached_identity == identity
+            })
+        {
+            return;
+        }
+        if self.media_card_image.take().is_some() {
+            self.dashboard_dirty = true;
+        }
+        if self.media_card_in_flight.as_ref().is_some_and(
+            |(requested_id, requested_path, requested_identity, requested_at)| {
+                requested_id == &entity_id
+                    && requested_path == &path
+                    && *requested_identity == identity
+                    && requested_at.elapsed() < Duration::from_secs(15)
+            },
+        ) {
+            return;
+        }
+        if self.media_card_in_flight.is_some() {
+            return;
+        }
+        if self.media_card_attempt.as_ref().is_some_and(
+            |(attempted_id, attempted_path, attempted_identity, attempted_at)| {
+                attempted_id == &entity_id
+                    && attempted_path == &path
+                    && *attempted_identity == identity
+                    && attempted_at.elapsed() < Duration::from_secs(10)
+            },
+        ) {
+            return;
+        }
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.fetch_thumbnail(MEDIA_CARD_THUMBNAIL, path.clone()))
+        {
+            let now = std::time::Instant::now();
+            self.media_card_in_flight = Some((entity_id.clone(), path.clone(), identity, now));
+            self.media_card_attempt = Some((entity_id, path, identity, now));
         }
     }
 
@@ -1658,6 +1789,11 @@ impl D1001Ui {
                     .filter(|(id, _)| Some(id.as_str()) == self.details.as_deref())
                     .map(|(_, image)| image),
                 loading: self.camera_in_flight,
+                card_entity_id: self
+                    .media_card_image
+                    .as_ref()
+                    .map(|(entity_id, _, _)| entity_id.as_str()),
+                card_image: self.media_card_image.as_ref().map(|(_, _, image)| image),
             },
             session.problem(),
             session.management(),
@@ -2115,6 +2251,7 @@ impl D1001Ui {
 }
 
 const CAMERA_REFRESH: Duration = Duration::from_secs(3);
+const MEDIA_CARD_THUMBNAIL: usize = usize::MAX;
 /// The D1001 panel is natively portrait.
 const PANEL_WIDTH: u32 = board::WIDTH as u32;
 const PANEL_HEIGHT: u32 = board::HEIGHT as u32;

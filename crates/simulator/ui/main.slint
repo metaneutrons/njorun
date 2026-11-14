@@ -151,6 +151,7 @@ export struct TileItem {
     climate: ClimateData,
     media-title: string,
     media-artist: string,
+    artwork: image,
 }
 
 export struct RoomItem {
@@ -900,19 +901,25 @@ component EntityTile inherits Rectangle {
 
     if item.kind == "media": Rectangle {
         x: 16px; y: 12px; width: parent.width - 100px; height: parent.height - 24px;
-        Rectangle {
+        private property <length> text-x: item.artwork.width > 0 ? 92px : 64px;
+        if item.artwork.width > 0: Rectangle {
+            x: 0px; y: 8px; width: 80px; height: 80px; border-radius: 14px;
+            background: Palette.surface-alt; clip: true;
+            Image { source: item.artwork; width: parent.width; height: parent.height; image-fit: cover; }
+        }
+        if item.artwork.width == 0: Rectangle {
             x: 0px; y: 16px; width: 52px; height: 52px; border-radius: 16px;
             background: item.active ? Palette.active-surface : Palette.inactive-surface;
             Image { source: Icons.source(item.icon); width: 34px; height: 34px; x: 9px; y: 9px; colorize: item.active ? Palette.accent : Palette.icon; }
         }
-        Text { x: 64px; y: 0px; width: parent.width - 64px; height: 24px; text: item.name; color: Palette.muted; font-size: 17px; overflow: elide; }
+        Text { x: parent.text-x; y: 0px; width: parent.width - parent.text-x; height: 24px; text: item.name; color: Palette.muted; font-size: 17px; overflow: elide; }
         Text {
-            x: 64px; y: 28px; width: parent.width - 64px; height: 31px;
+            x: parent.text-x; y: 28px; width: parent.width - parent.text-x; height: 31px;
             text: item.media-title == "" ? item.value : item.media-title;
             color: Palette.text; font-size: 24px; font-weight: 600; overflow: elide;
         }
         Text {
-            x: 64px; y: 65px; width: parent.width - 64px; height: 24px;
+            x: parent.text-x; y: 65px; width: parent.width - parent.text-x; height: 24px;
             text: item.media-artist == "" ? item.value : item.media-artist;
             color: item.unavailable || item.stale ? Palette.subtle : Palette.muted; font-size: 18px; overflow: elide;
         }
@@ -1819,11 +1826,15 @@ component MediaPlayer inherits Rectangle {
     callback close();
     callback activity();
     private property <bool> wide: root.width >= 1000px && root.width > root.height;
+    private property <bool> compact-player: !root.wide && (root.height < 1120px || root.width < 640px);
+    private property <bool> very-compact-player: root.compact-player && root.height < 900px;
     private property <length> margin: root.wide ? 40px : 32px;
     private property <length> cover-size: root.wide ? min(520px, root.width * 0.40625, root.height - 280px)
+        : root.compact-player ? min(root.width - 64px, max(132px, root.height * (root.very-compact-player ? 0.23 : 0.30)))
         : min(560px, root.width - 96px, max(240px, root.height * 0.42));
     private property <length> info-width: root.wide ? root.width - 2 * root.margin - root.cover-size - 64px : min(640px, root.width - 2 * root.margin);
-    private property <length> content-min: root.wide ? max(544px, root.cover-size + 24px) : root.cover-size + 512px;
+    private property <length> content-min: root.wide ? max(544px, root.cover-size + 24px)
+        : root.compact-player ? root.cover-size + 384px : root.cover-size + 512px;
     private property <bool> empty-playback: root.title == ""
         && root.data.state != "playing" && root.data.state != "paused" && root.data.state != "buffering";
     private property <bool> keyboard: false;
@@ -1875,7 +1886,7 @@ component MediaPlayer inherits Rectangle {
         content-width: self.width; content-height: max(self.height, root.content-min);
         Rectangle {
             x: root.wide ? 0px : (parent.width - root.cover-size) / 2;
-            y: root.wide ? (root.content-min - root.cover-size) / 2 : 24px;
+            y: root.wide ? (root.content-min - root.cover-size) / 2 : root.compact-player ? 12px : 24px;
             width: root.cover-size; height: self.width; border-radius: 20px;
             background: Palette.surface-alt; clip: true;
             if root.artwork.width > 0: Image { source: root.artwork; width: parent.width; height: parent.height; image-fit: contain; }
@@ -1904,25 +1915,25 @@ component MediaPlayer inherits Rectangle {
         }
         info := Rectangle {
             x: root.wide ? root.cover-size + 64px : (parent.width - root.info-width) / 2;
-            y: root.wide ? (root.content-min - self.height) / 2 : root.cover-size + 48px;
-            width: root.info-width; height: 464px;
+            y: root.wide ? (root.content-min - self.height) / 2 : root.cover-size + (root.compact-player ? 28px : 48px);
+            width: root.info-width; height: root.compact-player ? 344px : 464px;
             Rectangle {
-                x: 0px; y: 0px; width: parent.width; height: 200px; clip: true;
-                Text { x: 0px; y: 0px; width: parent.width; height: 24px; text: root.data.status; font-size: 18px; color: Palette.accent; overflow: elide; }
+                x: 0px; y: 0px; width: parent.width; height: root.compact-player ? 96px : 200px; clip: true;
+                Text { x: 0px; y: 0px; width: parent.width; height: 24px; text: root.data.status; font-size: root.compact-player ? 16px : 18px; color: Palette.accent; overflow: elide; }
                 track-title := Text {
                     x: 0px; y: 32px; width: parent.width;
-                    height: min(self.preferred-height, root.wide ? 100px : 92px);
+                    height: root.compact-player ? 36px : min(self.preferred-height, root.wide ? 100px : 92px);
                     text: root.title != "" ? root.title : root.empty-playback
                         ? (root.german ? "Keine Wiedergabe" : "Nothing playing")
                         : (root.german ? "Keine Titelinformation" : "No track information");
-                    font-size: root.wide ? 42px : 38px; font-weight: 600; color: Palette.text;
+                    font-size: root.compact-player ? 30px : root.wide ? 42px : 38px; font-weight: 600; color: Palette.text;
                     wrap: word-wrap; overflow: elide;
                 }
-                if root.artist != "": Text { x: 0px; y: track-title.y + track-title.height + 8px; width: parent.width; height: 36px; text: root.artist; font-size: root.wide ? 28px : 26px; color: Palette.muted; overflow: elide; }
-                if root.album != "": Text { x: 0px; y: track-title.y + track-title.height + (root.artist != "" ? 52px : 8px); width: parent.width; height: 28px; text: root.album; font-size: 20px; color: Palette.muted; overflow: elide; }
+                if root.artist != "": Text { x: 0px; y: track-title.y + track-title.height + (root.compact-player ? 2px : 8px); width: parent.width; height: root.compact-player ? 26px : 36px; text: root.artist; font-size: root.compact-player ? 20px : root.wide ? 28px : 26px; color: Palette.muted; overflow: elide; }
+                if !root.compact-player && root.album != "": Text { x: 0px; y: track-title.y + track-title.height + (root.artist != "" ? 52px : 8px); width: parent.width; height: 28px; text: root.album; font-size: 20px; color: Palette.muted; overflow: elide; }
             }
             if root.data.duration > 0 && root.data.position-known: Rectangle {
-                x: 0px; y: 208px; height: 64px; width: parent.width;
+                x: 0px; y: root.compact-player ? 216px : 208px; height: 64px; width: parent.width;
                 seek := PlayerSlider {
                     x: 0px; y: 0px;
                     width: parent.width; value: root.position; maximum: root.data.duration;
@@ -1934,7 +1945,7 @@ component MediaPlayer inherits Rectangle {
                 Text { x: 0px; y: 48px; width: parent.width; text: "−" + root.clock(root.data.duration - seek.shown); horizontal-alignment: right; font-size: 18px; color: Palette.muted; }
             }
             if !root.empty-playback: Rectangle {
-                y: 288px; height: 104px; width: min(456px, parent.width); x: (parent.width - self.width) / 2;
+                y: root.compact-player ? 104px : 288px; height: 104px; width: min(456px, parent.width); x: (parent.width - self.width) / 2;
                 PlayerButton {
                     x: 0px; y: 24px; visible: parent.width >= 440px && root.data.shuffle.key != "";
                     icon: Icons.control("shuffle"); label: root.data.shuffle.label;
@@ -1974,7 +1985,7 @@ component MediaPlayer inherits Rectangle {
                 }
             }
             if root.empty-playback: HorizontalLayout {
-                x: 0px; y: 288px; width: parent.width; height: 64px; spacing: 16px;
+                x: 0px; y: root.compact-player ? 104px : 288px; width: parent.width; height: 64px; spacing: 16px;
                 if root.data.primary.key != "": ActionButton {
                     height: parent.height; primary: true;
                     label: root.data.primary.label; icon: Icons.control(root.data.primary.icon-key);
@@ -1992,7 +2003,7 @@ component MediaPlayer inherits Rectangle {
                 }
             }
             if !root.empty-playback: Rectangle {
-                x: 0px; y: 408px; width: parent.width; height: 56px;
+                x: 0px; y: root.compact-player ? 288px : 408px; width: parent.width; height: 56px;
                 PlayerButton {
                     x: 0px; y: 0px;
                     visible: root.data.mute.key != ""; surface: true;

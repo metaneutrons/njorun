@@ -511,7 +511,7 @@ pub(crate) fn render(
         .and_then(|index| dashboard.rooms.get(index))
         .into_iter()
         .flat_map(|room| &room.entities)
-        .map(|tile| tile_item(tile, german, settings))
+        .map(|tile| tile_item(tile, german, settings, camera))
         .collect();
     let lighting_tiles: Vec<TileItem> = tiles
         .iter()
@@ -532,7 +532,7 @@ pub(crate) fn render(
         .favorites
         .iter()
         .filter_map(|entity_id| dashboard.entity(entity_id))
-        .map(|tile| tile_item(tile, german, settings))
+        .map(|tile| tile_item(tile, german, settings, camera))
         .collect();
     ui.set_favorites(ModelRc::new(VecModel::from(favorites)));
     ui.set_home_view(settings.home_view.as_str().into());
@@ -637,7 +637,12 @@ fn connection_label(
     }
 }
 
-fn tile_item(tile: &EntityTile, german: bool, settings: &Settings) -> TileItem {
+fn tile_item(
+    tile: &EntityTile,
+    german: bool,
+    settings: &Settings,
+    camera: &CameraView,
+) -> TileItem {
     let feedback = tile.action_feedback.as_ref();
     let value = feedback_value(feedback, tile, german).unwrap_or_else(|| state_value(tile, german));
     let (media_title, media_artist) = control_adapter::media_metadata(tile);
@@ -674,6 +679,12 @@ fn tile_item(tile: &EntityTile, german: bool, settings: &Settings) -> TileItem {
         climate: control_adapter::climate_data(tile, german),
         media_title: media_title.into(),
         media_artist: media_artist.into(),
+        artwork: camera
+            .card_entity_id
+            .filter(|entity_id| *entity_id == tile.entity_id)
+            .and(camera.card_image)
+            .cloned()
+            .unwrap_or_default(),
     }
 }
 
@@ -736,6 +747,8 @@ fn icon(kind: IconKind) -> EntityIcon {
 pub(crate) struct CameraView<'a> {
     pub image: Option<&'a slint::Image>,
     pub loading: bool,
+    pub card_entity_id: Option<&'a str>,
+    pub card_image: Option<&'a slint::Image>,
 }
 
 fn detail_item(

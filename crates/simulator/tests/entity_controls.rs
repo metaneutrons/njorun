@@ -13,7 +13,10 @@ use njorun_app_core::{DetailAction, EntityDomain, EntityTile, HaEntityState};
 use serde_json::{Value, json};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
 use slint::platform::{Platform, PlatformError, WindowAdapter};
-use slint::{ComponentHandle, Model, ModelRc, PhysicalSize, SharedString, VecModel};
+use slint::{
+    ComponentHandle, Image, Model, ModelRc, PhysicalSize, Rgb8Pixel, SharedPixelBuffer,
+    SharedString, VecModel,
+};
 
 slint::slint! {
     import {
@@ -49,6 +52,20 @@ mod control_adapter;
 
 struct TestPlatform {
     window: Rc<MinimalSoftwareWindow>,
+}
+
+fn overview_artwork() -> Image {
+    let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(32, 32);
+    for (index, pixel) in pixels.make_mut_slice().iter_mut().enumerate() {
+        let x = index % 32;
+        let y = index / 32;
+        *pixel = if (x / 8 + y / 8) % 2 == 0 {
+            Rgb8Pixel::new(26, 118, 157)
+        } else {
+            Rgb8Pixel::new(214, 55, 129)
+        };
+    }
+    Image::from_rgb8(pixels)
 }
 
 impl Platform for TestPlatform {
@@ -1032,6 +1049,7 @@ fn generated_entity_controls_render_and_preserve_action_values() {
             climate: ClimateData::default(),
             media_title: "".into(),
             media_artist: "".into(),
+            artwork: slint::Image::default(),
         },
         TileItem {
             kind: "climate".into(),
@@ -1050,6 +1068,7 @@ fn generated_entity_controls_render_and_preserve_action_values() {
             climate: overview_climate,
             media_title: "".into(),
             media_artist: "".into(),
+            artwork: slint::Image::default(),
         },
         TileItem {
             kind: "media".into(),
@@ -1068,6 +1087,7 @@ fn generated_entity_controls_render_and_preserve_action_values() {
             climate: ClimateData::default(),
             media_title: "Blue Train".into(),
             media_artist: "John Coltrane".into(),
+            artwork: overview_artwork(),
         },
     ];
     ui.set_tiles(ModelRc::new(VecModel::from(overview_tiles.clone())));

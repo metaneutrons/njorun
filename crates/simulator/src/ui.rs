@@ -102,6 +102,9 @@ struct ViewState {
     image_last_identity: Option<u64>,
     entity_image: slint::Image,
     image_status: String,
+    media_card_request: Option<(String, String, u64, Instant)>,
+    media_card_attempt: Option<(String, String, u64, Instant)>,
+    media_card_image: Option<(String, String, u64, slint::Image)>,
     thumbnail_request: Option<(usize, String, Instant)>,
     pending_settings_acks: VecDeque<u64>,
     display_controller: DisplayController,
@@ -136,6 +139,9 @@ impl ViewState {
             image_last_identity: None,
             entity_image: slint::Image::default(),
             image_status: String::new(),
+            media_card_request: None,
+            media_card_attempt: None,
+            media_card_image: None,
             thumbnail_request: None,
             pending_settings_acks: VecDeque::new(),
             display_controller,
@@ -536,6 +542,7 @@ fn start_event_timer(
             render(&ui, &state.borrow());
         }
         update_entity_image(&ui, &state, &commands);
+        update_media_card_image(&ui, &state, &commands);
         update_media_thumbnails(&ui, &state, &commands);
         retry_settings_acknowledgements(&commands, &state);
         for _ in 0..64 {
@@ -579,6 +586,38 @@ fn apply_runtime_event(
             path,
             result,
         } => {
+            if let Some(card_entity_id) = entity_id.strip_prefix("media-card:") {
+                let mut state = state.borrow_mut();
+                let request_matches = state.media_card_request.as_ref().is_some_and(
+                    |(requested_id, requested_path, _, _)| {
+                        requested_id == card_entity_id && requested_path == &path
+                    },
+                );
+                if request_matches {
+                    let identity = state
+                        .media_card_request
+                        .take()
+                        .map(|(_, _, identity, _)| identity);
+                    let still_current = identity.is_some_and(|identity| {
+                        media_card_target(&state).is_some_and(
+                            |(current_id, current_path, current_identity)| {
+                                current_id == card_entity_id
+                                    && current_path == path
+                                    && current_identity == identity
+                            },
+                        )
+                    });
+                    if still_current
+                        && let Some(identity) = identity
+                        && let Ok(image) = result.and_then(|data| media_card_image(&data))
+                    {
+                        state.media_card_image =
+                            Some((card_entity_id.to_owned(), path, identity, image));
+                    }
+                    render(ui, &state);
+                }
+                return;
+            }
             if let Some(index) = entity_id
                 .strip_prefix("media-thumbnail:")
                 .and_then(|value| value.parse::<usize>().ok())
@@ -758,6 +797,117 @@ fn image_target(state: &ViewState) -> Option<(String, String, u64)> {
     Some((tile.entity_id.clone(), path, identity))
 }
 
+fn media_card_target(state: &ViewState) -> Option<(String, String, u64)> {
+    if state.selected_entity.is_some() {
+        return None;
+    }
+    let dashboard = state.dashboard.as_ref()?;
+    let mut candidates: Vec<&EntityTile> = state.selected_room.as_ref().map_or_else(
+        || {
+            state
+                .settings
+                .settings
+                .favorites
+                .iter()
+                .filter_map(|entity_id| dashboard.entity(entity_id))
+                .collect()
+        },
+        |selected| {
+            dashboard
+                .rooms
+                .iter()
+                .find(|room| &room.id == selected)
+                .into_iter()
+                .flat_map(|room| &room.entities)
+                .collect()
+        },
+    );
+    candidates.retain(|tile| {
+        tile.domain == njorun_app_core::EntityDomain::MediaPlayer
+            && tile.is_available()
+            && !tile.is_stale
+            && njorun_app_core::media::artwork_identity(tile).is_some()
+    });
+    candidates.sort_by_key(|tile| match tile.state_value().unwrap_or("unknown") {
+        "playing" | "buffering" => 0,
+        "paused" => 1,
+        _ => 2,
+    });
+    let tile = candidates.first()?;
+    Some((
+        tile.entity_id.clone(),
+        format!("/api/media_player_proxy/{}", tile.entity_id),
+        njorun_app_core::media::artwork_identity(tile)?,
+    ))
+}
+
+#[allow(clippy::similar_names)] // x/y sampling bounds intentionally use parallel names.
+fn media_card_image(data: &[u8]) -> Result<slint::Image, String> {
+    const MAX_EDGE: u32 = 160;
+    let decoded = slint::Image::load_from_data(data, None)
+        .map_err(|_| "Media artwork could not be decoded".to_owned())?;
+    let source = decoded
+        .to_rgba8()
+        .ok_or_else(|| "Media artwork pixels are unavailable".to_owned())?;
+    let (source_width, source_height) = (source.width(), source.height());
+    if source_width == 0 || source_height == 0 {
+        return Err("Media artwork is empty".to_owned());
+    }
+    if source_width <= MAX_EDGE && source_height <= MAX_EDGE {
+        return Ok(decoded);
+    }
+    let largest_edge = u64::from(source_width.max(source_height));
+    let scaled = |edge: u32| {
+        u32::try_from((u64::from(edge) * u64::from(MAX_EDGE) / largest_edge).max(1))
+            .map_err(|_| "Media artwork dimensions are invalid".to_owned())
+    };
+    let target_width = scaled(source_width)?;
+    let target_height = scaled(source_height)?;
+    let mut target =
+        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(target_width, target_height);
+    let source_bytes = source.as_bytes();
+    let target_bytes = target.make_mut_bytes();
+    let source_width =
+        usize::try_from(source_width).map_err(|_| "Media artwork is too wide".to_owned())?;
+    let source_height =
+        usize::try_from(source_height).map_err(|_| "Media artwork is too tall".to_owned())?;
+    let target_width =
+        usize::try_from(target_width).map_err(|_| "Media artwork target is too wide".to_owned())?;
+    let target_height = usize::try_from(target_height)
+        .map_err(|_| "Media artwork target is too tall".to_owned())?;
+    let axis_sample = |target_index: usize, source_length: usize, target_length: usize| {
+        let denominator = target_length * 2;
+        let position = (target_index * 2 + 1) * source_length;
+        let lower = (position / denominator).min(source_length - 1);
+        let upper = (lower + 1).min(source_length - 1);
+        let upper_weight = u64::try_from(position % denominator).unwrap_or(0);
+        let denominator = u64::try_from(denominator).unwrap_or(1);
+        (lower, upper, denominator - upper_weight, upper_weight)
+    };
+    for target_y in 0..target_height {
+        let (source_y0, source_y1, y0_weight, y1_weight) =
+            axis_sample(target_y, source_height, target_height);
+        for target_x in 0..target_width {
+            let (source_x0, source_x1, x0_weight, x1_weight) =
+                axis_sample(target_x, source_width, target_width);
+            let index = |x: usize, y: usize, channel: usize| (y * source_width + x) * 4 + channel;
+            let denominator = (x0_weight + x1_weight) * (y0_weight + y1_weight);
+            let target_index = (target_y * target_width + target_x) * 4;
+            for channel in 0..4 {
+                let top = u64::from(source_bytes[index(source_x0, source_y0, channel)]) * x0_weight
+                    + u64::from(source_bytes[index(source_x1, source_y0, channel)]) * x1_weight;
+                let bottom = u64::from(source_bytes[index(source_x0, source_y1, channel)])
+                    * x0_weight
+                    + u64::from(source_bytes[index(source_x1, source_y1, channel)]) * x1_weight;
+                let value = (top * y0_weight + bottom * y1_weight + denominator / 2) / denominator;
+                target_bytes[target_index + channel] = u8::try_from(value)
+                    .map_err(|_| "Media artwork channel is invalid".to_owned())?;
+            }
+        }
+    }
+    Ok(slint::Image::from_rgba8(target))
+}
+
 fn update_entity_image(
     ui: &MainWindow,
     state: &Rc<RefCell<ViewState>>,
@@ -821,6 +971,73 @@ fn update_entity_image(
     {
         state.image_request = Some((entity_id, path, Instant::now()));
         state.image_request_identity = Some(identity);
+        render(ui, &state);
+    }
+}
+
+fn update_media_card_image(
+    ui: &MainWindow,
+    state: &Rc<RefCell<ViewState>>,
+    commands: &SyncSender<RuntimeCommand>,
+) {
+    let mut state = state.borrow_mut();
+    let Some((entity_id, path, identity)) = media_card_target(&state) else {
+        let changed = state.media_card_image.take().is_some();
+        state.media_card_request = None;
+        state.media_card_attempt = None;
+        if changed {
+            render(ui, &state);
+        }
+        return;
+    };
+    let image_matches = state.media_card_image.as_ref().is_some_and(
+        |(cached_id, cached_path, cached_identity, _)| {
+            cached_id == &entity_id && cached_path == &path && *cached_identity == identity
+        },
+    );
+    if image_matches {
+        return;
+    }
+    let changed = state.media_card_image.take().is_some();
+    if state.media_card_request.as_ref().is_some_and(
+        |(requested_id, requested_path, requested_identity, requested_at)| {
+            requested_id == &entity_id
+                && requested_path == &path
+                && *requested_identity == identity
+                && requested_at.elapsed() < Duration::from_secs(10)
+        },
+    ) {
+        if changed {
+            render(ui, &state);
+        }
+        return;
+    }
+    state.media_card_request = None;
+    if state.media_card_attempt.as_ref().is_some_and(
+        |(attempted_id, attempted_path, attempted_identity, attempted_at)| {
+            attempted_id == &entity_id
+                && attempted_path == &path
+                && *attempted_identity == identity
+                && attempted_at.elapsed() < Duration::from_secs(10)
+        },
+    ) {
+        if changed {
+            render(ui, &state);
+        }
+        return;
+    }
+    if commands
+        .try_send(RuntimeCommand::FetchImage {
+            entity_id: format!("media-card:{entity_id}"),
+            path: path.clone(),
+        })
+        .is_ok()
+    {
+        let now = Instant::now();
+        state.media_card_request = Some((entity_id.clone(), path.clone(), identity, now));
+        state.media_card_attempt = Some((entity_id, path, identity, now));
+    }
+    if changed {
         render(ui, &state);
     }
 }
@@ -960,7 +1177,14 @@ fn render(ui: &MainWindow, state: &ViewState) {
     let tiles: Vec<_> = selected_room
         .into_iter()
         .flat_map(|room| &room.entities)
-        .map(|tile| tile_item(tile, german, &state.settings.settings))
+        .map(|tile| {
+            tile_item(
+                tile,
+                german,
+                &state.settings.settings,
+                state.media_card_image.as_ref(),
+            )
+        })
         .collect();
     let lighting_tiles = tiles
         .iter()
@@ -983,7 +1207,14 @@ fn render(ui: &MainWindow, state: &ViewState) {
         .favorites
         .iter()
         .filter_map(|entity_id| dashboard.and_then(|dashboard| dashboard.entity(entity_id)))
-        .map(|tile| tile_item(tile, german, &state.settings.settings))
+        .map(|tile| {
+            tile_item(
+                tile,
+                german,
+                &state.settings.settings,
+                state.media_card_image.as_ref(),
+            )
+        })
         .collect();
     let connection = dashboard.map_or(ConnectionStatus::Synchronizing, |dashboard| {
         dashboard.connection
@@ -1141,6 +1372,7 @@ fn tile_item(
     tile: &EntityTile,
     german: bool,
     settings: &njorun_app_core::settings::Settings,
+    media_card_image: Option<&(String, String, u64, slint::Image)>,
 ) -> TileItem {
     let feedback = tile.action_feedback.as_ref();
     let value = feedback_value(feedback, tile, german).unwrap_or_else(|| state_value(tile, german));
@@ -1180,6 +1412,10 @@ fn tile_item(
         climate: control_adapter::climate_data(tile, german),
         media_title: media_title.into(),
         media_artist: media_artist.into(),
+        artwork: media_card_image
+            .filter(|(entity_id, _, _, _)| entity_id == &tile.entity_id)
+            .map(|(_, _, _, image)| image.clone())
+            .unwrap_or_default(),
     }
 }
 
@@ -1424,7 +1660,8 @@ fn localized<'a>(state: &ViewState, english: &'a str, german: &'a str) -> &'a st
 mod tests {
     use super::{
         EntityIcon, InitialSize, MainWindow, ViewState, apply_ui_scale, connection_label,
-        entity_icon, format_update_time, local_clock_label, localized, state_value,
+        entity_icon, format_update_time, local_clock_label, localized, media_card_image,
+        state_value,
     };
     use njorun_app_core::{ConnectionStatus, EntityDomain, EntityTile, HaEntityState};
     use slint::{ComponentHandle, LogicalSize, PhysicalSize};
@@ -1527,6 +1764,23 @@ mod tests {
         let sensor = tile(EntityDomain::Sensor, "42", None);
         assert_eq!(state_value(&sensor, false), "42");
         assert_eq!(entity_icon(&sensor), EntityIcon::Sensor);
+    }
+
+    #[test]
+    fn media_card_artwork_is_decoded_and_memory_bounded() {
+        let mut png_bytes = Vec::new();
+        {
+            let mut png_encoder = png::Encoder::new(&mut png_bytes, 320, 80);
+            png_encoder.set_color(png::ColorType::Rgb);
+            png_encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = png_encoder.write_header().expect("PNG header");
+            writer
+                .write_image_data(&vec![127_u8; 320 * 80 * 3])
+                .expect("PNG pixels");
+        }
+        let image = media_card_image(&png_bytes).expect("valid media artwork");
+        assert_eq!(image.size().width, 160);
+        assert_eq!(image.size().height, 40);
     }
 
     #[test]

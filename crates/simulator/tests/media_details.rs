@@ -85,6 +85,7 @@ fn render_all() {
         climate: ClimateData::default(),
         media_title: "Radio".into(),
         media_artist: "".into(),
+        artwork: slint::Image::default(),
     }])));
     ui.show().expect("show");
 
