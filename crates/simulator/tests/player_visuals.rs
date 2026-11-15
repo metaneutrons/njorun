@@ -109,6 +109,7 @@ fn player(state_name: &str) -> EntityTile {
             state: state_name.to_owned(),
             attributes,
             last_updated: Some("2026-11-14T10:00:00Z".to_owned()),
+            last_changed: Some("2026-11-14T09:58:00Z".to_owned()),
         }),
         is_stale: false,
         command_enabled: true,
@@ -126,6 +127,7 @@ fn details(tile: &EntityTile) -> DetailsItem {
             .map_or("unknown", |state| state.state.as_str())
             .into(),
         update_time: "14.11.2026 · 10:00".into(),
+        timestamp_label: "Last changed".into(),
         reason: "".into(),
         attributes: "".into(),
         icon: EntityIcon::MediaPlayer,
@@ -167,6 +169,7 @@ fn group_dashboard(selected: &EntityTile) -> Dashboard {
                 state: "idle".to_owned(),
                 attributes,
                 last_updated: None,
+                last_changed: None,
             }),
             is_stale: false,
             command_enabled: true,

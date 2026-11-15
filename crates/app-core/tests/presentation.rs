@@ -26,6 +26,7 @@ fn tile(domain: EntityDomain, state: &str, attributes: Value) -> EntityTile {
                 .map(|map| map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                 .unwrap_or_default(),
             last_updated: None,
+            last_changed: None,
         }),
         is_stale: false,
         command_enabled: true,
@@ -83,6 +84,29 @@ fn room_summaries_prioritize_live_values_without_guessing_unknown_lights() {
     };
     assert_eq!(room_summary(&temperature_only, false), "21.4 °C");
     assert_eq!(room_summary(&temperature_only, true), "21,4 °C");
+}
+
+#[test]
+fn temporal_entities_use_localized_readable_values() {
+    assert_eq!(
+        texts(EntityDomain::Date, "2026-11-15", &json!({})),
+        ("15 Nov 2026".to_owned(), "15.11.2026".to_owned())
+    );
+    assert_eq!(
+        texts(EntityDomain::Time, "14:30:00", &json!({})),
+        ("14:30".to_owned(), "14:30".to_owned())
+    );
+    assert_eq!(
+        texts(
+            EntityDomain::Datetime,
+            "2026-11-15T14:30:00+01:00",
+            &json!({})
+        ),
+        (
+            "15 Nov 2026 · 14:30 · UTC+01:00".to_owned(),
+            "15.11.2026 · 14:30 · UTC+01:00".to_owned()
+        )
+    );
 }
 
 #[test]

@@ -18,8 +18,8 @@ use slint::{ModelRc, SharedString, VecModel};
 use njorun_app_core::problems::ConnectionProblem;
 
 use crate::generated::{
-    ActionItem, ClimateData, ControlItem, DetailsItem, EntityIcon, InputItem, MainWindow,
-    PlayerData, ResultItem, RoomItem, TileItem,
+    ActionItem, ClimateData, ControlItem, DetailsItem, EntityIcon, EntityPresentationData,
+    HistoryPoint, InputItem, MainWindow, PlayerData, ResultItem, RoomItem, TileItem,
 };
 #[path = "../../../crates/simulator/src/control_adapter.rs"]
 pub(crate) mod control_adapter;
@@ -581,8 +581,11 @@ pub(crate) fn render(
         ui.set_media_browse_path(ModelRc::default());
         ui.set_media_browse_titles(ModelRc::default());
         ui.set_editing_controls(false);
+        ui.set_show_advanced_controls(false);
         ui.set_entity_error("".into());
         ui.set_entity_results(ModelRc::default());
+        ui.set_history_points(ModelRc::default());
+        ui.set_history_caption("".into());
         ui.set_showing_results(false);
         ui.set_entity_result_message("".into());
     }
@@ -762,10 +765,13 @@ fn detail_item(
         Some(ActionFeedback::Rejected { reason }) => reason.clone(),
         _ => String::new(),
     };
-    let update_time = tile
-        .state
-        .as_ref()
-        .and_then(|state| state.last_updated.as_deref())
+    let (timestamp, is_change) = tile.state.as_ref().map_or((None, false), |state| {
+        state
+            .last_changed
+            .as_deref()
+            .map_or((state.last_updated.as_deref(), false), |value| (Some(value), true))
+    });
+    let update_time = timestamp
         .map(|value| match utc_offset {
             Some(offset) => format_local_timestamp(value, offset, german),
             None => format_local_timestamp(value, 0, german) + " UTC",
@@ -788,6 +794,13 @@ fn detail_item(
             .unwrap_or_else(|| detail_value(tile, german))
             .into(),
         update_time: update_time.into(),
+        timestamp_label: match (is_change, german) {
+            (true, true) => "Zuletzt geändert",
+            (true, false) => "Last changed",
+            (false, true) => "Aktualisiert",
+            (false, false) => "Updated",
+        }
+        .into(),
         reason: reason.into(),
         attributes: detail_attributes(tile, german).into(),
         icon: icon(presentation::entity_icon(tile)),
@@ -837,6 +850,7 @@ fn empty_details() -> DetailsItem {
         name: "".into(),
         value: "".into(),
         update_time: "".into(),
+        timestamp_label: "".into(),
         reason: "".into(),
         attributes: "".into(),
         icon: EntityIcon::Lightbulb,

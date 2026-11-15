@@ -186,6 +186,95 @@ fn attribute_f64(tile: &EntityTile, key: &str) -> Option<f64> {
         .and_then(Value::as_f64)
 }
 
+fn localized_date(value: &str, german: bool) -> Option<String> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
+        return None;
+    }
+    let year = value.get(0..4)?;
+    let month = value.get(5..7)?;
+    let day = value.get(8..10)?;
+    if !year
+        .bytes()
+        .chain(month.bytes())
+        .chain(day.bytes())
+        .all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    if german {
+        return Some(format!("{day}.{month}.{year}"));
+    }
+    let month = match month {
+        "01" => "Jan",
+        "02" => "Feb",
+        "03" => "Mar",
+        "04" => "Apr",
+        "05" => "May",
+        "06" => "Jun",
+        "07" => "Jul",
+        "08" => "Aug",
+        "09" => "Sep",
+        "10" => "Oct",
+        "11" => "Nov",
+        "12" => "Dec",
+        _ => return None,
+    };
+    Some(format!("{day} {month} {year}"))
+}
+
+fn localized_time(value: &str) -> Option<String> {
+    let time = value.get(0..8)?;
+    let bytes = time.as_bytes();
+    if bytes.get(2) != Some(&b':')
+        || bytes.get(5) != Some(&b':')
+        || !bytes
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !matches!(index, 2 | 5))
+            .all(|(_, byte)| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    if time.get(6..8) == Some("00") {
+        Some(time.get(0..5)?.to_owned())
+    } else {
+        Some(time.to_owned())
+    }
+}
+
+fn localized_datetime(value: &str, german: bool) -> Option<String> {
+    let (date, time) = value.split_once(['T', ' '])?;
+    let date = localized_date(date, german)?;
+    let display_time = localized_time(time)?;
+    let zone = time.get(8..).unwrap_or_default();
+    let zone = match zone {
+        "" => String::new(),
+        "Z" => " · UTC".to_owned(),
+        offset if offset.starts_with(['+', '-']) => format!(" · UTC{offset}"),
+        _ => String::new(),
+    };
+    Some(format!("{date} · {display_time}{zone}"))
+}
+
+fn localized_temporal(domain: EntityDomain, value: &str, german: bool) -> Option<String> {
+    match domain {
+        EntityDomain::Date => localized_date(value, german),
+        EntityDomain::Time => localized_time(value),
+        EntityDomain::Datetime | EntityDomain::InputDatetime => localized_datetime(value, german),
+        _ => None,
+    }
+}
+
+fn update_label(state: &str, german: bool) -> &'static str {
+    match (state == "on", german) {
+        (true, true) => "Update verfügbar",
+        (true, false) => "Update available",
+        (false, true) => "Aktuell",
+        (false, false) => "Up to date",
+    }
+}
+
 #[allow(clippy::match_same_arms)] // Keep device-class meanings together in the translation table.
 fn on_off(on: bool, class: Option<&str>, german: bool) -> &'static str {
     match (class, german, on) {
@@ -464,21 +553,17 @@ fn domain_text(tile: &EntityTile, state: &HaEntityState, german: bool) -> Option
             }
         }
         EntityDomain::Select | EntityDomain::InputSelect => state.state.clone(),
+        EntityDomain::Date
+        | EntityDomain::Time
+        | EntityDomain::Datetime
+        | EntityDomain::InputDatetime => localized_temporal(tile.domain, &state.state, german)
+            .unwrap_or_else(|| state.state.clone()),
         EntityDomain::Person | EntityDomain::DeviceTracker => match state.state.as_str() {
             "home" => if german { "Zuhause" } else { "Home" }.into(),
             "not_home" => if german { "Abwesend" } else { "Away" }.into(),
             other => other.replace('_', " "),
         },
-        EntityDomain::Update => if state.state == "on" {
-            if german {
-                "Update verfügbar"
-            } else {
-                "Update available"
-            }
-        } else {
-            if german { "Aktuell" } else { "Up to date" }
-        }
-        .into(),
+        EntityDomain::Update => update_label(&state.state, german).into(),
         EntityDomain::Event => attribute_str(tile, "event_type").map_or_else(
             || if german { "Ereignis" } else { "Event" }.into(),
             |event| event.replace('_', " "),
@@ -720,10 +805,21 @@ pub fn detail_attributes(tile: &EntityTile, german: bool) -> String {
         ("last_triggered", "Last run", "Letzter Lauf"),
         ("next_event", "Next event", "Nächstes Ereignis"),
         ("duration", "Duration", "Dauer"),
+        ("remaining", "Remaining", "Verbleibend"),
         ("finishes_at", "Finishes", "Endet"),
+        ("radius", "Radius", "Radius"),
+        ("apparent_temperature", "Feels like", "Gefühlte Temperatur"),
+        ("precipitation", "Precipitation", "Niederschlag"),
+        ("visibility", "Visibility", "Sichtweite"),
         ("installed_version", "Installed", "Installiert"),
         ("latest_version", "Available version", "Verfügbare Version"),
         ("in_progress", "Update progress", "Updatefortschritt"),
+        ("release_summary", "Release notes", "Versionshinweise"),
+        ("current_activity", "Activity", "Aktivität"),
+        ("provider", "Provider", "Anbieter"),
+        ("language", "Language", "Sprache"),
+        ("pipeline", "Assist pipeline", "Assist-Pipeline"),
+        ("pipeline_id", "Assist pipeline", "Assist-Pipeline"),
         ("elevation", "Elevation", "Sonnenhöhe"),
         ("next_rising", "Sunrise", "Sonnenaufgang"),
         ("next_setting", "Sunset", "Sonnenuntergang"),
@@ -735,6 +831,9 @@ pub fn detail_attributes(tile: &EntityTile, german: bool) -> String {
         ("particulate_matter_2_5", "PM2.5", "PM2,5"),
         ("carbon_dioxide", "CO₂", "CO₂"),
     ] {
+        if !detail_attribute_relevant(tile.domain, key) {
+            continue;
+        }
         if let Some(value) = state
             .attributes
             .get(key)
@@ -755,6 +854,54 @@ pub fn detail_attributes(tile: &EntityTile, german: bool) -> String {
         values.push(explanation);
     }
     values.join(" · ")
+}
+
+fn detail_attribute_relevant(domain: EntityDomain, key: &str) -> bool {
+    use EntityDomain as D;
+    match key {
+        "current_temperature" => matches!(domain, D::Climate | D::WaterHeater),
+        "current_humidity" => matches!(domain, D::Climate | D::Humidifier),
+        "temperature" => matches!(domain, D::Climate | D::WaterHeater | D::Weather),
+        "humidity" => matches!(domain, D::Climate | D::Humidifier),
+        "pressure"
+        | "wind_speed"
+        | "wind_bearing"
+        | "apparent_temperature"
+        | "precipitation"
+        | "visibility" => domain == D::Weather,
+        "hvac_action" => domain == D::Climate,
+        "current_position" => matches!(domain, D::Cover | D::Valve),
+        "current_tilt_position" => domain == D::Cover,
+        "cleaning_area" => matches!(domain, D::Vacuum | D::LawnMower),
+        "message" | "start_time" | "end_time" => domain == D::Calendar,
+        "location" => matches!(domain, D::Calendar | D::GeoLocation | D::Zone),
+        "event_type" => domain == D::Event,
+        "source_type" => matches!(domain, D::DeviceTracker | D::Person),
+        "latitude" | "longitude" | "gps_accuracy" => {
+            matches!(
+                domain,
+                D::DeviceTracker | D::Person | D::GeoLocation | D::Zone
+            )
+        }
+        "current" => domain == D::Script,
+        "last_triggered" => matches!(domain, D::Automation | D::Scene),
+        "next_event" => matches!(domain, D::Calendar | D::Schedule),
+        "duration" | "remaining" | "finishes_at" => domain == D::Timer,
+        "radius" => domain == D::Zone,
+        "installed_version" | "latest_version" | "in_progress" | "release_summary" => {
+            domain == D::Update
+        }
+        "current_activity" => domain == D::Remote,
+        "provider" | "language" | "pipeline" | "pipeline_id" => matches!(
+            domain,
+            D::AssistSatellite | D::Conversation | D::Stt | D::Tts | D::WakeWord | D::AiTask
+        ),
+        "elevation" | "next_rising" | "next_setting" => domain == D::Sun,
+        "air_quality_index" | "particulate_matter_2_5" | "carbon_dioxide" => {
+            domain == D::AirQuality
+        }
+        _ => false,
+    }
 }
 
 fn brightness_percent(brightness: i64) -> u8 {

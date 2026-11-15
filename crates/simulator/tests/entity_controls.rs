@@ -23,6 +23,7 @@ slint::slint! {
         MainWindow,
         DetailsItem,
         EntityIcon,
+        EntityPresentationData,
         ControlItem,
         InputItem,
         ResultItem,
@@ -35,6 +36,7 @@ slint::slint! {
         MainWindow,
         DetailsItem,
         EntityIcon,
+        EntityPresentationData,
         ControlItem,
         InputItem,
         ResultItem,
@@ -74,6 +76,7 @@ impl Platform for TestPlatform {
     }
 }
 
+#[allow(clippy::too_many_lines)] // Central fixture keeps the 60-domain renderer matrix coherent.
 fn fixture(domain: EntityDomain, state_name: &str, features: u64, stale: bool) -> EntityTile {
     let entity_id = format!("{}.sample", domain.service_domain());
     let attributes = json!({
@@ -143,12 +146,116 @@ fn fixture(domain: EntityDomain, state_name: &str, features: u64, stale: bool) -
         "app_name": "Njörun test device",
         "friendly_name": "Sample device"
     });
-    let attributes = attributes
+    let mut attributes = attributes
         .as_object()
         .expect("object fixture")
         .iter()
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect::<BTreeMap<_, _>>();
+    match domain {
+        EntityDomain::Sensor => {
+            attributes.insert("device_class".into(), json!("temperature"));
+            attributes.insert("unit_of_measurement".into(), json!("°C"));
+            attributes.insert("display_precision".into(), json!(1));
+        }
+        EntityDomain::BinarySensor => {
+            attributes.insert("device_class".into(), json!("door"));
+        }
+        EntityDomain::Humidifier => {
+            attributes.insert("current_humidity".into(), json!(48));
+            attributes.insert("humidity".into(), json!(55));
+        }
+        EntityDomain::WaterHeater => {
+            attributes.insert("temperature".into(), json!(55));
+            attributes.insert("current_temperature".into(), json!(51.5));
+            attributes.insert("temperature_unit".into(), json!("°C"));
+            attributes.insert("unit_of_measurement".into(), json!("°C"));
+            attributes.insert("min_temp".into(), json!(40));
+            attributes.insert("max_temp".into(), json!(75));
+        }
+        EntityDomain::Calendar => {
+            attributes.insert("message".into(), json!("Project review"));
+            attributes.insert("start_time".into(), json!("2026-11-15T14:00:00+01:00"));
+            attributes.insert("end_time".into(), json!("2026-11-15T15:00:00+01:00"));
+        }
+        EntityDomain::Weather => {
+            attributes.insert("temperature".into(), json!(13.5));
+            attributes.insert("temperature_unit".into(), json!("°C"));
+            attributes.insert("apparent_temperature".into(), json!(11.8));
+            attributes.insert("precipitation".into(), json!(0.4));
+            attributes.insert("wind_speed".into(), json!(18));
+        }
+        EntityDomain::AirQuality => {
+            attributes.insert("air_quality_index".into(), json!(42));
+            attributes.insert("particulate_matter_2_5".into(), json!(7.5));
+            attributes.insert("carbon_dioxide".into(), json!(612));
+        }
+        EntityDomain::Event => {
+            attributes.insert("event_type".into(), json!("single_press"));
+        }
+        EntityDomain::DeviceTracker | EntityDomain::Person => {
+            attributes.insert("source_type".into(), json!("gps"));
+            attributes.insert("battery_level".into(), json!(78));
+        }
+        EntityDomain::Vacuum | EntityDomain::LawnMower => {
+            attributes.insert("battery_level".into(), json!(64));
+            attributes.insert("cleaning_area".into(), json!(42));
+        }
+        EntityDomain::GeoLocation => {
+            attributes.insert("unit_of_measurement".into(), json!("km"));
+            attributes.insert("latitude".into(), json!(52.3759));
+            attributes.insert("longitude".into(), json!(9.732));
+        }
+        EntityDomain::Update => {
+            attributes.insert("installed_version".into(), json!("2.4.0"));
+            attributes.insert("latest_version".into(), json!("2.5.0"));
+        }
+        EntityDomain::Remote => {
+            attributes.insert("current_activity".into(), json!("Watch TV"));
+            attributes.insert("activity_list".into(), json!(["Watch TV", "Music"]));
+        }
+        EntityDomain::AssistSatellite
+        | EntityDomain::Conversation
+        | EntityDomain::Stt
+        | EntityDomain::Tts
+        | EntityDomain::WakeWord
+        | EntityDomain::AiTask => {
+            attributes.insert("provider".into(), json!("Home Assistant"));
+            attributes.insert("language".into(), json!("de-DE"));
+            attributes.insert("pipeline".into(), json!("Home"));
+        }
+        EntityDomain::Sun => {
+            attributes.insert("elevation".into(), json!(18.2));
+            attributes.insert("next_rising".into(), json!("2026-11-16T07:34:00+01:00"));
+            attributes.insert("next_setting".into(), json!("2026-11-15T16:28:00+01:00"));
+        }
+        EntityDomain::Automation => {
+            attributes.insert("last_triggered".into(), json!("2026-11-15T09:42:00+01:00"));
+        }
+        EntityDomain::Group => {
+            attributes.insert(
+                "entity_id".into(),
+                json!(["light.kitchen", "switch.coffee"]),
+            );
+        }
+        EntityDomain::Timer => {
+            attributes.insert("duration".into(), json!("00:30:00"));
+            attributes.insert("remaining".into(), json!("00:12:34"));
+            attributes.insert("finishes_at".into(), json!("2026-11-15T10:12:34+01:00"));
+        }
+        EntityDomain::Schedule => {
+            attributes.insert("next_event".into(), json!("2026-11-15T18:00:00+01:00"));
+        }
+        EntityDomain::Zone => {
+            attributes.insert("latitude".into(), json!(52.3759));
+            attributes.insert("longitude".into(), json!(9.732));
+            attributes.insert("radius".into(), json!(100));
+        }
+        EntityDomain::Script => {
+            attributes.insert("current".into(), json!(0));
+        }
+        _ => {}
+    }
     let name = if domain == EntityDomain::MediaPlayer {
         "Living room speakers".to_owned()
     } else {
@@ -164,6 +271,7 @@ fn fixture(domain: EntityDomain, state_name: &str, features: u64, stale: bool) -
             state: state_name.to_owned(),
             attributes,
             last_updated: Some("2026-11-14T10:00:00Z".to_owned()),
+            last_changed: Some("2026-11-14T09:58:00Z".to_owned()),
         }),
         is_stale: stale,
         command_enabled: true,
@@ -220,22 +328,21 @@ fn details(tile: &EntityTile) -> DetailsItem {
     DetailsItem {
         entity_id: tile.entity_id.clone().into(),
         name: tile.name.clone().into(),
-        value: tile
-            .state
-            .as_ref()
-            .map_or("", |state| state.state.as_str())
-            .into(),
+        value: njorun_app_core::presentation::state_value(tile, false).into(),
         update_time: "14.11.2026 · 10:00".into(),
+        timestamp_label: "Last changed".into(),
         reason: "".into(),
-        attributes: "".into(),
+        attributes: njorun_app_core::presentation::detail_attributes(tile, false).into(),
         icon: icon(tile.domain),
         unavailable: !tile.is_available(),
         can_toggle: false,
         controls_enabled: !tile.is_stale && tile.is_available(),
         control: if tile.domain == EntityDomain::Climate {
             "climate"
+        } else if tile.domain == EntityDomain::MediaPlayer {
+            "media"
         } else {
-            ""
+            "none"
         }
         .into(),
         slider_action: "".into(),
@@ -309,20 +416,6 @@ fn swipe_up(ui: &MainWindow, x: f32, start_y: f32, end_y: f32) {
     slint::platform::update_timers_and_animations();
 }
 
-fn click_at(ui: &MainWindow, x: f32, y: f32) {
-    use slint::platform::{PointerEventButton, WindowEvent};
-    let position = slint::LogicalPosition::new(x, y);
-    ui.window().dispatch_event(WindowEvent::PointerPressed {
-        position,
-        button: PointerEventButton::Left,
-    });
-    ui.window().dispatch_event(WindowEvent::PointerReleased {
-        position,
-        button: PointerEventButton::Left,
-    });
-    slint::platform::update_timers_and_animations();
-}
-
 fn save_png(path: &PathBuf, pixels: &[Rgb565Pixel], width: u32, height: u32) {
     let mut rgb = Vec::with_capacity(pixels.len() * 3);
     for pixel in pixels {
@@ -355,74 +448,15 @@ fn input(key: &str, kind: &str, value: &str, required: bool) -> InputItem {
         kind: kind.into(),
         value: value.into(),
         options: ModelRc::new(VecModel::from(Vec::<SharedString>::new())),
+        minimum: 0.0,
+        maximum: 100.0,
+        step: 1.0,
         required,
     }
 }
 
 fn all_domains() -> Vec<EntityDomain> {
-    use EntityDomain as D;
-    vec![
-        D::Light,
-        D::Switch,
-        D::Scene,
-        D::Sensor,
-        D::BinarySensor,
-        D::Fan,
-        D::Lock,
-        D::MediaPlayer,
-        D::Camera,
-        D::AlarmControlPanel,
-        D::Script,
-        D::Automation,
-        D::InputBoolean,
-        D::Button,
-        D::InputButton,
-        D::Number,
-        D::InputNumber,
-        D::Select,
-        D::InputSelect,
-        D::Climate,
-        D::Cover,
-        D::Humidifier,
-        D::WaterHeater,
-        D::Valve,
-        D::Vacuum,
-        D::LawnMower,
-        D::Siren,
-        D::Remote,
-        D::Weather,
-        D::Calendar,
-        D::Todo,
-        D::DeviceTracker,
-        D::AirQuality,
-        D::Event,
-        D::Image,
-        D::GeoLocation,
-        D::Text,
-        D::Date,
-        D::Datetime,
-        D::Time,
-        D::Update,
-        D::AssistSatellite,
-        D::Conversation,
-        D::Stt,
-        D::Tts,
-        D::WakeWord,
-        D::AiTask,
-        D::Notify,
-        D::ImageProcessing,
-        D::Infrared,
-        D::RadioFrequency,
-        D::Person,
-        D::Zone,
-        D::Sun,
-        D::Group,
-        D::Counter,
-        D::Timer,
-        D::Schedule,
-        D::InputText,
-        D::InputDatetime,
-    ]
+    EntityDomain::ALL.to_vec()
 }
 
 const fn state_for(domain: EntityDomain) -> &'static str {
@@ -431,8 +465,33 @@ const fn state_for(domain: EntityDomain) -> &'static str {
         EntityDomain::AlarmControlPanel => "disarmed",
         EntityDomain::Lock => "unlocked",
         EntityDomain::Climate => "heat",
-        EntityDomain::Cover => "open",
+        EntityDomain::Cover | EntityDomain::Valve => "open",
+        EntityDomain::Scene | EntityDomain::Event => "2026-11-14T10:00:00+00:00",
+        EntityDomain::Sensor => "21.4",
         EntityDomain::Button | EntityDomain::InputButton => "unknown",
+        EntityDomain::Number | EntityDomain::InputNumber | EntityDomain::AirQuality => "42",
+        EntityDomain::Select | EntityDomain::InputSelect | EntityDomain::WaterHeater => "eco",
+        EntityDomain::Script => "off",
+        EntityDomain::Vacuum => "cleaning",
+        EntityDomain::LawnMower => "mowing",
+        EntityDomain::Weather => "partlycloudy",
+        EntityDomain::Todo => "3",
+        EntityDomain::DeviceTracker | EntityDomain::Person => "home",
+        EntityDomain::GeoLocation => "1.4",
+        EntityDomain::Text | EntityDomain::InputText => "Welcome home",
+        EntityDomain::Date => "2026-11-15",
+        EntityDomain::Datetime => "2026-11-15T14:30:00+01:00",
+        EntityDomain::InputDatetime => "2026-11-15 14:30:00",
+        EntityDomain::Time => "14:30:00",
+        EntityDomain::AssistSatellite
+        | EntityDomain::Conversation
+        | EntityDomain::Stt
+        | EntityDomain::Tts
+        | EntityDomain::WakeWord
+        | EntityDomain::AiTask => "idle",
+        EntityDomain::ImageProcessing | EntityDomain::Zone => "2",
+        EntityDomain::Sun => "above_horizon",
+        EntityDomain::Counter => "7",
         EntityDomain::Timer => "active",
         _ => "on",
     }
@@ -461,15 +520,82 @@ fn generated_entity_controls_render_and_preserve_action_values() {
     fs::create_dir_all(&review_directory).expect("create entity review output directory");
     let mut rendered_domains = 0;
     let mut controls_seen = 0;
+    for (domain, expected_key) in [
+        (EntityDomain::Sensor, "entity:history"),
+        (EntityDomain::BinarySensor, "entity:history"),
+        (EntityDomain::Weather, "entity:get_forecasts"),
+        (EntityDomain::Calendar, "entity:get_events"),
+        (EntityDomain::Todo, "entity:get_items"),
+        (EntityDomain::Schedule, "entity:get_schedule"),
+    ] {
+        let tile = fixture(domain, state_for(domain), u64::MAX, false);
+        assert_eq!(
+            control_adapter::initial_detail_query(&tile)
+                .expect("automatic detail query")
+                .0,
+            expected_key
+        );
+    }
     for domain in all_domains() {
         let tile = fixture(domain, state_for(domain), u64::MAX, false);
         let specs = controls::for_entity(&tile, false);
         controls_seen += specs.len();
         control_adapter::render(&ui, Some(&tile), false);
         ui.set_details_data(details(&tile));
+        let presentation = ui.get_entity_presentation();
+        assert_eq!(presentation.domain.as_str(), domain.service_domain());
+        assert!(
+            !presentation.family.is_empty(),
+            "{} has a presentation family",
+            domain.service_domain()
+        );
+        assert!(
+            !presentation.headline.is_empty(),
+            "{} has a semantic headline",
+            domain.service_domain()
+        );
         let transport = ui.get_transport_controls();
         let entity = ui.get_entity_controls();
-        assert!(transport.row_count() + entity.row_count() <= 80);
+        let advanced = ui.get_advanced_controls();
+        assert!(transport.row_count() + entity.row_count() + advanced.row_count() <= 80);
+        if domain != EntityDomain::MediaPlayer {
+            assert_eq!(
+                presentation.has_secondary,
+                advanced.row_count() > 0,
+                "{} secondary disclosure matches its model",
+                domain.service_domain()
+            );
+        }
+        if matches!(domain, EntityDomain::Number | EntityDomain::InputNumber) {
+            let exact = (0..entity.row_count())
+                .filter_map(|index| entity.row_data(index))
+                .find(|control| control.key == "set_value_exact")
+                .expect("numeric exact-value form");
+            let field = exact.inputs.row_data(0).expect("numeric value field");
+            assert_eq!(
+                (field.minimum, field.maximum, field.step),
+                (0.0, 100.0, 1.0)
+            );
+        }
+        if matches!(domain, EntityDomain::Text | EntityDomain::InputText) {
+            let editor = (0..entity.row_count())
+                .filter_map(|index| entity.row_data(index))
+                .find(|control| control.key == "set_value")
+                .expect("text editor");
+            assert_eq!(editor.inputs.row_data(0).unwrap().value, "Welcome home");
+        }
+        if matches!(domain, EntityDomain::Humidifier | EntityDomain::WaterHeater) {
+            assert!(
+                (0..entity.row_count())
+                    .filter_map(|index| entity.row_data(index))
+                    .any(|control| control.kind == "dial"),
+                "{} exposes its central target as a 3/4 dial",
+                domain.service_domain()
+            );
+        }
+        // A first software-render pass settles Slint changed handlers (notably the per-entity
+        // scroll reset) before the review frame is persisted.
+        let _ = render(&ui, &window, 800, 1280);
         let pixels = render(&ui, &window, 800, 1280);
         assert_ne!(pixels.len(), 0);
         save_png(
@@ -480,11 +606,39 @@ fn generated_entity_controls_render_and_preserve_action_values() {
         );
         rendered_domains += 1;
     }
-    assert_eq!(rendered_domains, 60, "rendered all current entity domains");
+    assert_eq!(
+        rendered_domains,
+        EntityDomain::ALL.len(),
+        "rendered all current entity domains"
+    );
     assert!(
         controls_seen >= 50,
         "rendered generated controls across domains"
     );
+
+    let history_sensor = fixture(EntityDomain::Sensor, "21.4", u64::MAX, false);
+    control_adapter::render(&ui, Some(&history_sensor), false);
+    ui.set_details_data(details(&history_sensor));
+    control_adapter::response(
+        &ui,
+        &json!({"response":{"sensor.sample":[
+            {"s":"20.8","lu":1_794_733_200.0},
+            {"s":"21.4","lu":1_794_736_800.0},
+            {"s":"22.1","lu":1_794_740_400.0}
+        ]}}),
+    );
+    assert_eq!(ui.get_history_points().row_count(), 3);
+    let history_pixels = render(&ui, &window, 800, 1280);
+    save_png(
+        &review_directory.join("sensor-history.png"),
+        &history_pixels,
+        800,
+        1280,
+    );
+    ui.set_showing_results(false);
+    ui.set_entity_results(ModelRc::default());
+    ui.set_history_points(ModelRc::default());
+    ui.set_history_caption("".into());
 
     // Climate has an honest dedicated presentation for a single setpoint, a range, missing
     // telemetry and non-actionable snapshots. Missing target values are never replaced with the
@@ -949,27 +1103,14 @@ fn generated_entity_controls_render_and_preserve_action_values() {
 
                         // A second pair shows the lower playback/library cards that are reached
                         // by scrolling on the real display sizes.
-                        for (
-                            width,
-                            height,
-                            x,
-                            start_y,
-                            end_y,
-                            form_x,
-                            form_button_y,
-                            name,
-                            form_name,
-                        ) in [
+                        for (width, height, x, start_y, end_y, name) in [
                             (
                                 800,
                                 1280,
                                 760.0,
                                 1160.0,
                                 320.0,
-                                400.0,
-                                950.0,
                                 "media-library-portrait.png",
-                                "media-form-portrait.png",
                             ),
                             (
                                 1280,
@@ -977,10 +1118,7 @@ fn generated_entity_controls_render_and_preserve_action_values() {
                                 1180.0,
                                 700.0,
                                 180.0,
-                                640.0,
-                                465.0,
                                 "media-library-landscape.png",
-                                "media-form-landscape.png",
                             ),
                         ] {
                             ui.set_showing_results(true);
@@ -995,12 +1133,6 @@ fn generated_entity_controls_render_and_preserve_action_values() {
                             let lower = render(&ui, &window, width, height);
                             assert_header_region_unchanged(&before_scroll, &lower, width);
                             save_png(&directory.join(name), &lower, width, height);
-                            click_at(&ui, form_x, form_button_y);
-                            assert!(ui.get_editing_controls(), "form button should expand");
-                            let expanded_form = render(&ui, &window, width, height);
-                            save_png(&directory.join(form_name), &expanded_form, width, height);
-                            click_at(&ui, form_x, form_button_y);
-                            assert!(!ui.get_editing_controls(), "form button should collapse");
                         }
                     }
                 }

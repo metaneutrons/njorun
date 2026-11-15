@@ -23,6 +23,7 @@ fn tile(domain: D, state: &str, attributes: Value) -> EntityTile {
             state: state.into(),
             attributes,
             last_updated: None,
+            last_changed: None,
         }),
         is_stale: false,
         command_enabled: true,

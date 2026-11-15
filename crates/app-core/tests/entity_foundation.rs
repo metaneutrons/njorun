@@ -23,6 +23,7 @@ fn state(entity_id: &str, state: &str, attributes: Value) -> HaEntityState {
             })
             .unwrap_or_default(),
         last_updated: None,
+        last_changed: None,
     }
 }
 

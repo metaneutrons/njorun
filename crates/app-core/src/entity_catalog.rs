@@ -1645,7 +1645,21 @@ fn controls_humidifier(tile: &EntityTile, german: bool, out: &mut Vec<ControlSpe
 
 fn controls_water_heater(tile: &EntityTile, german: bool, out: &mut Vec<ControlSpec>) {
     if feature(tile, WATER_HEATER_ON_OFF) {
-        push_power_controls(tile, german, out, true, true);
+        if tile.state_value() == Some("off") {
+            out.push(localized_button(
+                "turn_on",
+                german,
+                "Turn on",
+                "Einschalten",
+            ));
+        } else {
+            out.push(localized_button(
+                "turn_off",
+                german,
+                "Turn off",
+                "Ausschalten",
+            ));
+        }
     }
     if feature(tile, WATER_HEATER_TARGET_TEMP) {
         let (min, max) = range(tile, "min_temp", "max_temp", 0.0, 100.0);
@@ -1658,7 +1672,9 @@ fn controls_water_heater(tile: &EntityTile, german: bool, out: &mut Vec<ControlS
             min,
             max,
             numeric_attr(tile, &["target_temp_step"]).unwrap_or(1.0),
-            str_attr(tile, "unit_of_measurement").unwrap_or(""),
+            str_attr(tile, "temperature_unit")
+                .or_else(|| str_attr(tile, "unit_of_measurement"))
+                .unwrap_or(""),
         ));
     }
     let modes = string_options(tile, "operation_list");
@@ -1993,49 +2009,51 @@ fn build_controls(tile: &EntityTile, german: bool) -> Vec<ControlSpec> {
             let max = numeric_attr(tile, &["max"])
                 .unwrap_or(255.0)
                 .clamp(1.0, 255.0);
+            let mut input = InputSpec::text("value", &label(german, "Value", "Wert"), min > 0.0);
+            input.value = Value::String(tile.state_value().unwrap_or_default().to_owned());
             out.push(form(
                 "set_value",
                 german,
                 "Set text",
                 "Text setzen",
-                vec![InputSpec::text(
-                    "value",
-                    &label(german, "Value", "Wert"),
-                    min > 0.0,
-                )],
+                vec![input],
             ));
             let input = &mut out.last_mut().expect("inserted").inputs[0];
             input.minimum = min;
             input.maximum = max;
         }
-        D::Date => out.push(form(
-            "set_value",
-            german,
-            "Set date",
-            "Datum setzen",
-            vec![InputSpec::text(
+        D::Date => {
+            let mut input = InputSpec::text(
                 "date",
                 &label(german, "Date (YYYY-MM-DD)", "Datum (JJJJ-MM-TT)"),
                 true,
-            )],
-        )),
-        D::Time => out.push(form(
-            "set_value",
-            german,
-            "Set time",
-            "Uhrzeit setzen",
-            vec![InputSpec::text(
+            );
+            input.value = Value::String(tile.state_value().unwrap_or_default().to_owned());
+            out.push(form(
+                "set_value",
+                german,
+                "Set date",
+                "Datum setzen",
+                vec![input],
+            ));
+        }
+        D::Time => {
+            let mut input = InputSpec::text(
                 "time",
                 &label(german, "Time (HH:MM:SS)", "Uhrzeit (HH:MM:SS)"),
                 true,
-            )],
-        )),
-        D::Datetime => out.push(form(
-            "set_value",
-            german,
-            "Set date and time",
-            "Datum und Uhrzeit setzen",
-            vec![InputSpec::text(
+            );
+            input.value = Value::String(tile.state_value().unwrap_or_default().to_owned());
+            out.push(form(
+                "set_value",
+                german,
+                "Set time",
+                "Uhrzeit setzen",
+                vec![input],
+            ));
+        }
+        D::Datetime => {
+            let mut input = InputSpec::text(
                 "datetime",
                 &label(
                     german,
@@ -2043,29 +2061,44 @@ fn build_controls(tile: &EntityTile, german: bool) -> Vec<ControlSpec> {
                     "Datum und Uhrzeit (ISO 8601)",
                 ),
                 true,
-            )],
-        )),
+            );
+            input.value = Value::String(tile.state_value().unwrap_or_default().to_owned());
+            out.push(form(
+                "set_value",
+                german,
+                "Set date and time",
+                "Datum und Uhrzeit setzen",
+                vec![input],
+            ));
+        }
         D::InputDatetime => {
             let mut inputs = Vec::new();
+            let current = tile.state_value().unwrap_or_default();
+            let current_date = current.split_once(' ').map_or(current, |(date, _)| date);
+            let current_time = current.split_once(' ').map_or(current, |(_, time)| time);
             if attribute(tile, "has_date")
                 .and_then(Value::as_bool)
                 .unwrap_or(true)
             {
-                inputs.push(InputSpec::text(
+                let mut input = InputSpec::text(
                     "date",
                     &label(german, "Date (YYYY-MM-DD)", "Datum (JJJJ-MM-TT)"),
                     true,
-                ));
+                );
+                input.value = Value::String(current_date.to_owned());
+                inputs.push(input);
             }
             if attribute(tile, "has_time")
                 .and_then(Value::as_bool)
                 .unwrap_or(true)
             {
-                inputs.push(InputSpec::text(
+                let mut input = InputSpec::text(
                     "time",
                     &label(german, "Time (HH:MM:SS)", "Uhrzeit (HH:MM:SS)"),
                     true,
-                ));
+                );
+                input.value = Value::String(current_time.to_owned());
+                inputs.push(input);
             }
             if !inputs.is_empty() {
                 out.push(form(

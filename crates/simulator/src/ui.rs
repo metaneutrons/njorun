@@ -28,8 +28,8 @@ mod generated {
 }
 
 use generated::{
-    ActionItem, ClimateData, ControlItem, DetailsItem, EntityIcon, InputItem, MainWindow,
-    PlayerData, ResultItem, RoomItem, TileItem,
+    ActionItem, ClimateData, ControlItem, DetailsItem, EntityIcon, EntityPresentationData,
+    HistoryPoint, InputItem, MainWindow, PlayerData, ResultItem, RoomItem, TileItem,
 };
 
 #[path = "control_adapter.rs"]
@@ -1092,9 +1092,18 @@ fn open_details(ui: &slint::Weak<MainWindow>, state: &Rc<RefCell<ViewState>>, en
     {
         state.selected_room = Some(room.id.clone());
     }
+    let initial_query = state
+        .dashboard
+        .as_ref()
+        .and_then(|dashboard| dashboard.entity(entity_id))
+        .and_then(control_adapter::initial_detail_query);
     state.selected_entity = Some(entity_id.to_owned());
     if let Some(ui) = ui.upgrade() {
         render(&ui, &state);
+        drop(state);
+        if let Some((key, argument)) = initial_query {
+            ui.invoke_detail_action(entity_id.into(), key.into(), argument.into());
+        }
     }
 }
 
@@ -1279,8 +1288,11 @@ fn render(ui: &MainWindow, state: &ViewState) {
         ui.set_media_browse_path(ModelRc::default());
         ui.set_media_browse_titles(ModelRc::default());
         ui.set_editing_controls(false);
+        ui.set_show_advanced_controls(false);
         ui.set_entity_error("".into());
         ui.set_entity_results(ModelRc::default());
+        ui.set_history_points(ModelRc::default());
+        ui.set_history_caption("".into());
         ui.set_showing_results(false);
         ui.set_entity_result_message("".into());
     }
@@ -1453,11 +1465,15 @@ fn detail_item(state: &ViewState, german: bool) -> DetailsItem {
         Some(ActionFeedback::Rejected { reason }) => reason.clone(),
         _ => String::new(),
     };
-    let update_time = tile
-        .state
-        .as_ref()
-        .and_then(|state| state.last_updated.as_deref())
-        .map_or_else(String::new, |value| format_update_time(value, german));
+    let (timestamp, is_change) = tile.state.as_ref().map_or((None, false), |state| {
+        state
+            .last_changed
+            .as_deref()
+            .map_or((state.last_updated.as_deref(), false), |value| {
+                (Some(value), true)
+            })
+    });
+    let update_time = timestamp.map_or_else(String::new, |value| format_update_time(value, german));
     let attributes = detail_attributes(tile, german);
     let view = presentation::detail_view(tile, german);
     let slider = view.slider.clone().unwrap_or(presentation::Slider {
@@ -1480,6 +1496,13 @@ fn detail_item(state: &ViewState, german: bool) -> DetailsItem {
             .unwrap_or_else(|| presentation::detail_value(tile, german))
             .into(),
         update_time: update_time.into(),
+        timestamp_label: match (is_change, german) {
+            (true, true) => "Zuletzt geändert",
+            (true, false) => "Last changed",
+            (false, true) => "Aktualisiert",
+            (false, false) => "Updated",
+        }
+        .into(),
         reason: reason.into(),
         attributes: attributes.into(),
         icon: entity_icon(tile),
@@ -1544,6 +1567,7 @@ fn empty_details_item() -> DetailsItem {
         name: "".into(),
         value: "".into(),
         update_time: "".into(),
+        timestamp_label: "".into(),
         reason: "".into(),
         attributes: "".into(),
         icon: EntityIcon::Lightbulb,
@@ -1682,6 +1706,7 @@ mod tests {
                 state: state.into(),
                 attributes,
                 last_updated: None,
+                last_changed: None,
             }),
             is_stale: false,
             command_enabled: false,

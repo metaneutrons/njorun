@@ -62,6 +62,8 @@ pub struct HaEntityState {
     pub attributes: BTreeMap<String, Value>,
     #[serde(default)]
     pub last_updated: Option<String>,
+    #[serde(default)]
+    pub last_changed: Option<String>,
 }
 
 /// An area registry row. The input slice order is Home Assistant room order.
@@ -1818,6 +1820,13 @@ fn validate_state(state: &HaEntityState) -> Result<(), CoreError> {
         .last_updated
         .as_ref()
         .is_some_and(|last_updated| last_updated.chars().count() > MAX_LAST_UPDATED_CHARS)
+    {
+        return Err(CoreError::StateTooLong);
+    }
+    if state
+        .last_changed
+        .as_ref()
+        .is_some_and(|last_changed| last_changed.chars().count() > MAX_LAST_UPDATED_CHARS)
     {
         return Err(CoreError::StateTooLong);
     }

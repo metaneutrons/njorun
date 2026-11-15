@@ -959,6 +959,8 @@ struct LeanState {
     attributes: Attributes,
     #[serde(default)]
     last_updated: Option<String>,
+    #[serde(default)]
+    last_changed: Option<String>,
 }
 
 fn empty_attributes() -> Attributes {
@@ -988,6 +990,7 @@ impl LeanState {
             state: self.state,
             attributes: self.attributes.0,
             last_updated: self.last_updated.filter(|value| value.len() <= 64),
+            last_changed: self.last_changed.filter(|value| value.len() <= 64),
         }
     }
 }
@@ -1483,6 +1486,7 @@ mod tests {
             state: "1".to_owned(),
             attributes: Attributes(BTreeMap::new()),
             last_updated: None,
+            last_changed: None,
         }
     }
 
@@ -1613,6 +1617,7 @@ mod tests {
             state: "off".to_owned(),
             attributes: BTreeMap::from([("friendly_name".to_owned(), json!("Good night"))]),
             last_updated: None,
+            last_changed: None,
         };
         let metadata = HashMap::from([(
             "goodnight".to_owned(),
@@ -1635,6 +1640,7 @@ mod tests {
             state: "idle".to_owned(),
             attributes: BTreeMap::new(),
             last_updated: None,
+            last_changed: None,
         };
         assert!(!camera.attributes.contains_key("njorun_script_fields"));
     }

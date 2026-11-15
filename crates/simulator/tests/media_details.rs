@@ -28,6 +28,7 @@ fn media_details(volume: f32, title: &str) -> DetailsItem {
         name: "Audio Küche".into(),
         value: title.into(),
         update_time: "08.11.2026 · 09:41".into(),
+        timestamp_label: "Last changed".into(),
         reason: "".into(),
         attributes: "".into(),
         icon: EntityIcon::MediaPlayer,

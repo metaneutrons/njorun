@@ -45,6 +45,7 @@ fn state(entity_id: &str, value: &str, attributes: BTreeMap<String, Value>) -> H
         state: value.to_owned(),
         attributes,
         last_updated: Some("2026-11-05T12:00:00+00:00".to_owned()),
+        last_changed: Some("2026-11-05T11:58:00+00:00".to_owned()),
     }
 }
 
@@ -240,6 +241,12 @@ fn ha_state_attributes_and_timestamp_survive_into_the_public_tile_model() {
             .as_ref()
             .and_then(|state| state.last_updated.as_deref()),
         Some("2026-11-05T12:00:00+00:00")
+    );
+    assert_eq!(
+        tile.state
+            .as_ref()
+            .and_then(|state| state.last_changed.as_deref()),
+        Some("2026-11-05T11:58:00+00:00")
     );
 }
 
@@ -728,6 +735,13 @@ fn invalid_state_updates_leave_the_visible_dashboard_unchanged() {
         (
             HaEntityState {
                 last_updated: Some("t".repeat(MAX_LAST_UPDATED_CHARS + 1)),
+                ..state("light.desk", "on", BTreeMap::new())
+            },
+            CoreError::StateTooLong,
+        ),
+        (
+            HaEntityState {
+                last_changed: Some("t".repeat(MAX_LAST_UPDATED_CHARS + 1)),
                 ..state("light.desk", "on", BTreeMap::new())
             },
             CoreError::StateTooLong,

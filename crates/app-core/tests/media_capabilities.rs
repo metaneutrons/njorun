@@ -45,6 +45,7 @@ fn tile(state: &str, features: u64, attributes: Value) -> EntityTile {
                 .chain(attributes)
                 .collect(),
             last_updated: None,
+            last_changed: None,
         }),
         is_stale: false,
         command_enabled: true,

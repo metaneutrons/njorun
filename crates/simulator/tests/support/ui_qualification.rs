@@ -1308,6 +1308,7 @@ fn domain_tile<const N: usize>(
             state: value.into(),
             attributes: data,
             last_updated: Some("2026-11-14T09:41:00+00:00".into()),
+            last_changed: Some("2026-11-14T09:41:00+00:00".into()),
         }),
         is_stale: false,
         command_enabled: true,
@@ -2087,7 +2088,7 @@ fn qualify_tile_semantics(harness: &InteractionHarness) -> Result<(), PreviewErr
     dispatch_click(ui, scene_action);
     expect_tap_for(received, "scene.movie_time")?;
 
-    // Measurement body and chevron both open details without an entity command.
+    // Measurement body and chevron open details and immediately request their 24-hour history.
     let measurement_body = slint::LogicalPosition::new(540.0, 404.0);
     let measurement_chevron = slint::LogicalPosition::new(742.0, 404.0);
     dispatch_click(ui, measurement_body);
@@ -2098,7 +2099,7 @@ fn qualify_tile_semantics(harness: &InteractionHarness) -> Result<(), PreviewErr
             "measurement body did not open its details",
         ));
     }
-    expect_no_command(received, "measurement body queued an action")?;
+    expect_history_for(received, "sensor.living_room_temperature")?;
     ui.invoke_dismiss_details();
     dispatch_click(ui, measurement_chevron);
     if !ui.get_details_open()
@@ -2108,7 +2109,7 @@ fn qualify_tile_semantics(harness: &InteractionHarness) -> Result<(), PreviewErr
             "measurement chevron did not open its details",
         ));
     }
-    expect_no_command(received, "measurement chevron queued an action")?;
+    expect_history_for(received, "sensor.living_room_temperature")?;
     ui.invoke_dismiss_details();
 
     let dashboard = harness
@@ -2142,7 +2143,7 @@ fn qualify_tile_semantics(harness: &InteractionHarness) -> Result<(), PreviewErr
             "status body did not open its details",
         ));
     }
-    expect_no_command(received, "status body queued an action")?;
+    expect_history_for(received, "binary_sensor.hallway_motion")?;
     ui.invoke_dismiss_details();
     dispatch_click(ui, status_chevron);
     if !ui.get_details_open()
@@ -2152,7 +2153,7 @@ fn qualify_tile_semantics(harness: &InteractionHarness) -> Result<(), PreviewErr
             "status chevron did not open its details",
         ));
     }
-    expect_no_command(received, "status chevron queued an action")?;
+    expect_history_for(received, "binary_sensor.hallway_motion")?;
     ui.invoke_dismiss_details();
     ui.invoke_room_selected(0);
     qualify_switch_details_power(harness)
@@ -3225,6 +3226,7 @@ fn qualify_wake_only_entity_callbacks(harness: &InteractionHarness) -> Result<()
             "second read-only activation did not open Details",
         ));
     }
+    expect_history_for(&harness.received, "sensor.living_room_temperature")?;
     turn_display_off(harness);
     harness.ui.invoke_dismiss_details();
     if !harness.ui.get_details_open() || harness.ui.get_display_off() {
@@ -3255,7 +3257,7 @@ fn qualify_wake_only_entity_callbacks(harness: &InteractionHarness) -> Result<()
             "explicit Details request did not open after wake",
         ));
     }
-    Ok(())
+    expect_history_for(&harness.received, "sensor.living_room_temperature")
 }
 
 fn qualify_wake_only_navigation_callbacks(
@@ -3593,6 +3595,27 @@ fn expect_tap_for(
     expect_no_command(
         received,
         "explicit action target emitted more than one command",
+    )
+}
+
+fn expect_history_for(
+    received: &Receiver<RuntimeCommand>,
+    expected_entity: &str,
+) -> Result<(), PreviewError> {
+    if !matches!(
+        received.try_recv(),
+        Ok(RuntimeCommand::Action {
+            entity_id,
+            action: DetailAction::Entity { key, argument },
+        }) if entity_id == expected_entity && key == "history" && argument.is_null()
+    ) {
+        return Err(PreviewError::Interaction(
+            "measurement details did not request exactly one history query",
+        ));
+    }
+    expect_no_command(
+        received,
+        "measurement details emitted more than one history query",
     )
 }
 
@@ -3934,6 +3957,7 @@ fn preview_state(
         state: value.into(),
         attributes,
         last_updated: Some("2026-11-05T12:00:00+00:00".into()),
+        last_changed: Some("2026-11-05T12:00:00+00:00".into()),
     }
 }
 

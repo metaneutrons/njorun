@@ -1647,6 +1647,25 @@ impl D1001Ui {
         }
     }
 
+    fn request_initial_detail_data(&mut self, entity_id: &str) {
+        let query = self
+            .session
+            .as_ref()
+            .and_then(|session| session.dashboard().entity(entity_id))
+            .and_then(dashboard::control_adapter::initial_detail_query);
+        let Some((key, argument)) = query else {
+            return;
+        };
+        if let Some(session) = self.session.as_mut() {
+            let outcome = session.detail_action(entity_id, key, &argument);
+            if let dashboard::Tap::Error(error) = outcome {
+                if let Screen::Dashboard(ui) = &self.screen {
+                    ui.set_entity_error(error.into());
+                }
+            }
+        }
+    }
+
     fn process_ui_actions(&mut self) {
         while let Ok(action) = self.ui_actions.try_recv() {
             match action {
@@ -1659,15 +1678,21 @@ impl D1001Ui {
                     self.dashboard_dirty = true;
                 }
                 dashboard::UiAction::Activate(entity_id) => {
-                    if let Some(session) = self.session.as_mut() {
-                        if let dashboard::Tap::Inspect(id) = session.tap(&entity_id) {
-                            self.details = Some(id);
+                    let inspected = self.session.as_mut().and_then(|session| {
+                        match session.tap(&entity_id) {
+                            dashboard::Tap::Inspect(id) => Some(id),
+                            _ => None,
                         }
-                        self.dashboard_dirty = true;
+                    });
+                    if let Some(id) = inspected {
+                        self.details = Some(id.clone());
+                        self.request_initial_detail_data(&id);
                     }
+                    self.dashboard_dirty = true;
                 }
                 dashboard::UiAction::Details(entity_id) => {
-                    self.details = Some(entity_id);
+                    self.details = Some(entity_id.clone());
+                    self.request_initial_detail_data(&entity_id);
                     self.dashboard_dirty = true;
                 }
                 dashboard::UiAction::Orientation(choice) => {

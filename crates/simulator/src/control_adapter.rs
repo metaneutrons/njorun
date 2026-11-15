@@ -2,9 +2,12 @@
 
 #![allow(clippy::redundant_pub_crate)] // The P4 frontend calls this shared module from its sibling main module.
 
-use super::{ClimateData, ControlItem, InputItem, MainWindow, PlayerData, ResultItem};
+use super::{
+    ClimateData, ControlItem, EntityPresentationData, HistoryPoint, InputItem, MainWindow,
+    PlayerData, ResultItem,
+};
 use njorun_app_core::controls::{self, ControlKind, ControlSpec, InputKind};
-use njorun_app_core::{DetailAction, EntityTile};
+use njorun_app_core::{DetailAction, EntityDomain, EntityTile};
 use serde_json::{Map, Value};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -145,6 +148,7 @@ pub(crate) fn climate_data(tile: &EntityTile, german: bool) -> ClimateData {
             .unwrap_or_default()
             .into(),
         current_known: current.is_some(),
+        current_value: current.unwrap_or(minimum) as f32,
         target: target_text.into(),
         target_known: target.is_some() || range,
         target_value: target.unwrap_or(minimum) as f32,
@@ -225,17 +229,483 @@ fn strings(values: Vec<String>) -> ModelRc<SharedString> {
     ))
 }
 
+const fn presentation_family(domain: EntityDomain) -> &'static str {
+    use EntityDomain as D;
+    match domain {
+        D::Switch | D::InputBoolean | D::Automation | D::Group => "toggle",
+        D::Scene | D::Script | D::Button | D::InputButton => "trigger",
+        D::Sensor
+        | D::BinarySensor
+        | D::DeviceTracker
+        | D::Person
+        | D::AirQuality
+        | D::Event
+        | D::GeoLocation
+        | D::Zone
+        | D::Sun => "measurement",
+        D::Number | D::InputNumber | D::Counter => "numeric",
+        D::Select | D::InputSelect => "choice",
+        D::Text | D::InputText | D::Date | D::Time | D::Datetime | D::InputDatetime | D::Timer => {
+            "value"
+        }
+        D::Light | D::Fan | D::Cover | D::Humidifier | D::WaterHeater | D::Valve => "environment",
+        D::Lock | D::AlarmControlPanel | D::Siren | D::Update => "security",
+        D::Vacuum | D::LawnMower | D::Remote => "appliance",
+        D::Weather | D::Calendar | D::Todo | D::Schedule => "collection",
+        D::Camera | D::Image | D::ImageProcessing => "image",
+        D::AssistSatellite
+        | D::Conversation
+        | D::Stt
+        | D::Tts
+        | D::WakeWord
+        | D::AiTask
+        | D::Notify
+        | D::Infrared
+        | D::RadioFrequency => "provider",
+        D::Climate => "climate",
+        D::MediaPlayer => "media",
+    }
+}
+
+fn domain_label(domain: EntityDomain, german: bool) -> String {
+    use EntityDomain as D;
+    let raw = match (domain, german) {
+        (D::Light, true) => "Licht",
+        (D::Switch, true) => "Schalter",
+        (D::Scene, true) => "Szene",
+        (D::Sensor, true) => "Sensor",
+        (D::BinarySensor, true) => "Binärsensor",
+        (D::Fan, true) => "Ventilator",
+        (D::Lock, true) => "Schloss",
+        (D::MediaPlayer, true) => "Medienplayer",
+        (D::Camera, true) => "Kamera",
+        (D::AlarmControlPanel, true) => "Alarmanlage",
+        (D::Script, true) => "Skript",
+        (D::Automation, true) => "Automation",
+        (D::InputBoolean, true) => "Boolean-Helfer",
+        (D::Button, true) => "Taste",
+        (D::InputButton, true) => "Tasten-Helfer",
+        (D::Number, true) => "Zahl",
+        (D::InputNumber, true) => "Zahlen-Helfer",
+        (D::Select, true) => "Auswahl",
+        (D::InputSelect, true) => "Auswahl-Helfer",
+        (D::Climate, true) => "Raumklima",
+        (D::Cover, true) => "Abdeckung",
+        (D::Humidifier, true) => "Luftbefeuchter",
+        (D::WaterHeater, true) => "Warmwasser",
+        (D::Valve, true) => "Ventil",
+        (D::Vacuum, true) => "Staubsauger",
+        (D::LawnMower, true) => "Mähroboter",
+        (D::Siren, true) => "Sirene",
+        (D::Remote, true) => "Fernbedienung",
+        (D::Weather, true) => "Wetter",
+        (D::Calendar, true) => "Kalender",
+        (D::Todo, true) => "Aufgaben",
+        (D::DeviceTracker, true) => "Gerätetracker",
+        (D::AirQuality, true) => "Luftqualität",
+        (D::Event, true) => "Ereignis",
+        (D::Image, true) => "Bild",
+        (D::GeoLocation, true) => "Geostandort",
+        (D::Text, true) => "Text",
+        (D::Date, true) => "Datum",
+        (D::Datetime, true) => "Datum und Zeit",
+        (D::Time, true) => "Uhrzeit",
+        (D::Update, true) => "Aktualisierung",
+        (D::AssistSatellite, true) => "Assist-Satellit",
+        (D::Conversation, true) => "Unterhaltung",
+        (D::Stt, true) => "Spracherkennung",
+        (D::Tts, true) => "Sprachausgabe",
+        (D::WakeWord, true) => "Aktivierungswort",
+        (D::AiTask, true) => "KI-Aufgabe",
+        (D::Notify, true) => "Benachrichtigung",
+        (D::ImageProcessing, true) => "Bildverarbeitung",
+        (D::Infrared, true) => "Infrarot",
+        (D::RadioFrequency, true) => "Funk",
+        (D::Person, true) => "Person",
+        (D::Zone, true) => "Zone",
+        (D::Sun, true) => "Sonne",
+        (D::Group, true) => "Gruppe",
+        (D::Counter, true) => "Zähler",
+        (D::Timer, true) => "Timer",
+        (D::Schedule, true) => "Zeitplan",
+        (D::InputText, true) => "Text-Helfer",
+        (D::InputDatetime, true) => "Datum/Zeit-Helfer",
+        _ => domain.service_domain(),
+    };
+    let mut label = raw.replace('_', " ");
+    if let Some(first) = label.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    label
+}
+
+#[allow(clippy::too_many_lines)] // Consequence-aware grouping is kept as one auditable domain table.
+fn presentation_group(tile: &EntityTile, spec: &ControlSpec) -> &'static str {
+    if matches!(spec.group, "transport" | "explanation") {
+        return spec.group;
+    }
+    let state = tile.state_value().unwrap_or("unknown");
+    if tile.domain == EntityDomain::AlarmControlPanel {
+        return match spec.key {
+            "trigger" => "danger",
+            "disarm" if state != "disarmed" => "primary",
+            key if key.starts_with("arm_") && state == "disarmed" => "primary",
+            _ => "secondary",
+        };
+    }
+    if tile.domain == EntityDomain::Siren {
+        return match (spec.key, state) {
+            ("turn_off", "on") => "primary",
+            ("turn_on", "off") => "danger",
+            _ => "secondary",
+        };
+    }
+    if tile.domain == EntityDomain::Lock {
+        return match spec.key {
+            "open" => "danger",
+            _ if spec.enabled => "primary",
+            _ => "secondary",
+        };
+    }
+    if matches!(tile.domain, EntityDomain::Cover | EntityDomain::Valve) {
+        return match (spec.key, state) {
+            ("open", "closed") | ("close", "open") | ("position" | "tilt_position", _) => "primary",
+            ("stop", "opening" | "closing") => "danger-primary",
+            _ => "secondary",
+        };
+    }
+    if tile.domain == EntityDomain::Vacuum {
+        return match (spec.key, state) {
+            ("start", "docked" | "idle" | "paused")
+            | ("pause" | "stop" | "return_home", "cleaning")
+            | ("fan_speed", _) => "primary",
+            ("stop", "returning") => "danger-primary",
+            _ => "secondary",
+        };
+    }
+    if tile.domain == EntityDomain::LawnMower {
+        return match (spec.key, state) {
+            ("start", "docked" | "idle" | "paused") | ("pause" | "dock", "mowing") => "primary",
+            ("stop", "mowing" | "returning") => "danger-primary",
+            _ => "secondary",
+        };
+    }
+    if tile.domain == EntityDomain::Timer {
+        return match (spec.key, state) {
+            ("pause" | "change", "active") | ("start", "idle" | "paused") => "primary",
+            _ => "secondary",
+        };
+    }
+    if tile.domain == EntityDomain::Remote && spec.key == "toggle" {
+        return "secondary";
+    }
+    if tile.domain == EntityDomain::Group && spec.key == "toggle" {
+        return "secondary";
+    }
+    if tile.domain == EntityDomain::Camera {
+        return match spec.key {
+            "record" => "danger-primary",
+            "turn_on" | "turn_off" => "secondary",
+            _ => "primary",
+        };
+    }
+    if tile.domain == EntityDomain::Calendar {
+        return match spec.key {
+            "get_events" | "create_event" | "create_event_relative" => "primary",
+            _ => "secondary",
+        };
+    }
+    if tile.domain == EntityDomain::Todo {
+        return match spec.key {
+            "add_item" => "primary",
+            _ => "secondary",
+        };
+    }
+    if tile.domain == EntityDomain::AiTask {
+        return match spec.key {
+            "generate_data" => "primary",
+            _ => "secondary",
+        };
+    }
+    if tile.domain == EntityDomain::Update
+        && matches!(spec.key, "install_version" | "install_with_backup")
+    {
+        return "secondary";
+    }
+    if spec.dangerous && spec.key != "install" {
+        return "danger";
+    }
+    if matches!(
+        spec.key,
+        "increase_brightness"
+            | "decrease_brightness"
+            | "brightness_step_pct"
+            | "brightness_step"
+            | "increase_speed"
+            | "decrease_speed"
+            | "transition"
+            | "effect"
+            | "flash"
+            | "rgb_color"
+            | "color_name"
+            | "hs_color"
+            | "xy_color"
+            | "rgbw_color"
+            | "rgbww_color"
+            | "white"
+            | "increment"
+            | "decrement"
+            | "select_first"
+            | "select_last"
+            | "select_next"
+            | "select_previous"
+            | "open_tilt"
+            | "close_tilt"
+            | "stop_tilt"
+            | "learn_command"
+            | "delete_command"
+            | "skip"
+            | "clear_skipped"
+            | "release_notes"
+    ) {
+        "secondary"
+    } else {
+        "primary"
+    }
+}
+
+fn redundant_visual_action(tile: &EntityTile, spec: &ControlSpec) -> bool {
+    use EntityDomain as D;
+    match tile.domain {
+        D::Light => matches!(spec.key, "brightness_step_pct" | "brightness_step"),
+        D::Fan => matches!(spec.key, "increase_speed" | "decrease_speed"),
+        D::Number | D::InputNumber | D::Counter => {
+            matches!(spec.key, "increment" | "decrement")
+        }
+        D::Select | D::InputSelect => matches!(
+            spec.key,
+            "select_first" | "select_last" | "select_next" | "select_previous"
+        ),
+        D::MediaPlayer => matches!(spec.key, "media_volume_up" | "media_volume_down"),
+        _ => false,
+    }
+}
+
+fn compact_transport(tile: &EntityTile, spec: &ControlSpec) -> bool {
+    spec.group == "transport"
+        || (matches!(tile.domain, EntityDomain::Cover | EntityDomain::Valve)
+            && matches!(spec.key, "open" | "stop" | "close"))
+}
+
+#[allow(clippy::cast_possible_truncation)] // Slint exposes visual values as f32.
+fn presentation_data(
+    tile: &EntityTile,
+    german: bool,
+    specs: &[ControlSpec],
+) -> EntityPresentationData {
+    let headline = hero_headline(tile, german);
+    let mut attributes = njorun_app_core::presentation::detail_attributes(tile, german);
+    #[allow(clippy::collapsible_if)] // P4 still builds this shared module as Rust 2021.
+    if tile.domain == EntityDomain::Group {
+        if let Some(count) = attribute(tile, "entity_id")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+        {
+            let members = if german {
+                format!("{count} Mitglieder")
+            } else {
+                format!("{count} members")
+            };
+            if attributes.is_empty() {
+                attributes = members;
+            } else {
+                attributes = format!("{members} · {attributes}");
+            }
+        }
+    }
+    EntityPresentationData {
+        domain: tile.domain.service_domain().into(),
+        family: presentation_family(tile.domain).into(),
+        eyebrow: domain_label(tile.domain, german).into(),
+        headline: headline.into(),
+        supporting: attributes.into(),
+        has_secondary: specs.iter().any(|spec| {
+            !compact_transport(tile, spec)
+                && matches!(presentation_group(tile, spec), "secondary" | "danger")
+        }),
+        active: njorun_app_core::presentation::tile_active(tile),
+        visual_value: numeric_attribute(tile, "current_position").unwrap_or(0.0) as f32,
+    }
+}
+
+fn measurement(tile: &EntityTile, key: &str, unit: &str, german: bool) -> Option<String> {
+    numeric_attribute(tile, key).map(|value| {
+        let number = decimal(value, 0.1, german);
+        if unit.is_empty() {
+            number
+        } else {
+            format!("{number} {unit}")
+        }
+    })
+}
+
+#[allow(clippy::too_many_lines)] // All domain hero semantics remain visible in one audit table.
+fn hero_headline(tile: &EntityTile, german: bool) -> String {
+    use EntityDomain as D;
+    if !tile.is_available() || tile.is_stale {
+        return njorun_app_core::presentation::state_value(tile, german);
+    }
+    let state = tile.state_value().unwrap_or("unknown");
+    let ready = || if german { "Bereit" } else { "Ready" }.to_owned();
+    match tile.domain {
+        D::Humidifier => measurement(tile, "current_humidity", "%", german)
+            .or_else(|| measurement(tile, "humidity", "%", german))
+            .unwrap_or_else(|| njorun_app_core::presentation::state_value(tile, german)),
+        D::WaterHeater => {
+            let unit = text_attribute(tile, "temperature_unit");
+            let unit = if unit.is_empty() { "°" } else { unit.as_str() };
+            measurement(tile, "current_temperature", unit, german)
+                .or_else(|| measurement(tile, "temperature", unit, german))
+                .unwrap_or_else(|| njorun_app_core::presentation::state_value(tile, german))
+        }
+        D::AirQuality => measurement(tile, "air_quality_index", "AQI", german)
+            .or_else(|| measurement(tile, "particulate_matter_2_5", "µg/m³", german))
+            .unwrap_or_else(|| njorun_app_core::presentation::state_value(tile, german)),
+        D::Calendar => {
+            let message = text_attribute(tile, "message");
+            if message.is_empty() { ready() } else { message }
+        }
+        D::Weather => {
+            let condition = njorun_app_core::presentation::state_value(tile, german);
+            let unit = text_attribute(tile, "temperature_unit");
+            measurement(tile, "temperature", &unit, german).map_or_else(
+                || condition.clone(),
+                |temperature| format!("{condition} · {temperature}"),
+            )
+        }
+        D::Timer => {
+            let remaining = text_attribute(tile, "remaining");
+            if remaining.is_empty() {
+                njorun_app_core::presentation::state_value(tile, german)
+            } else {
+                remaining
+            }
+        }
+        D::Zone => state.parse::<u64>().map_or_else(
+            |_| state.replace('_', " "),
+            |count| match (count, german) {
+                (1, true) => "1 anwesend".to_owned(),
+                (1, false) => "1 present".to_owned(),
+                (_, true) => format!("{count} anwesend"),
+                (_, false) => format!("{count} present"),
+            },
+        ),
+        D::Camera => if german {
+            "Live-Vorschau"
+        } else {
+            "Live preview"
+        }
+        .to_owned(),
+        D::Image => if german { "Bild" } else { "Image" }.to_owned(),
+        D::ImageProcessing => {
+            if state == "on" {
+                ready()
+            } else {
+                state.replace('_', " ")
+            }
+        }
+        D::AssistSatellite => match state {
+            "idle" | "on" => ready(),
+            "listening" => if german { "Hört zu" } else { "Listening" }.to_owned(),
+            "responding" => if german { "Antwortet" } else { "Responding" }.to_owned(),
+            _ => state.replace('_', " "),
+        },
+        D::Conversation | D::Tts | D::AiTask | D::Notify => match state {
+            "on" | "idle" => ready(),
+            _ => state.replace('_', " "),
+        },
+        D::Stt | D::WakeWord => match state {
+            "on" | "idle" => if german {
+                "Provider verfügbar"
+            } else {
+                "Provider available"
+            }
+            .to_owned(),
+            _ => state.replace('_', " "),
+        },
+        D::GeoLocation => {
+            let unit = text_attribute(tile, "unit_of_measurement");
+            if unit.is_empty() {
+                state.to_owned()
+            } else {
+                format!("{state} {unit}")
+            }
+        }
+        D::Infrared | D::RadioFrequency => {
+            if state == "on" {
+                if german {
+                    "Provider verfügbar"
+                } else {
+                    "Provider available"
+                }
+                .to_owned()
+            } else {
+                state.replace('_', " ")
+            }
+        }
+        D::Group | D::Schedule => match state {
+            "on" => if german { "Aktiv" } else { "Active" }.to_owned(),
+            "off" => if german { "Inaktiv" } else { "Inactive" }.to_owned(),
+            _ => state.replace('_', " "),
+        },
+        _ => njorun_app_core::presentation::state_value(tile, german),
+    }
+}
+
 #[allow(clippy::cast_possible_truncation)]
-fn control(spec: ControlSpec, available: bool) -> ControlItem {
+fn control(tile: &EntityTile, spec: ControlSpec, available: bool) -> ControlItem {
+    let group = presentation_group(tile, &spec);
+    let uses_value_dial = matches!(spec.kind, ControlKind::Slider)
+        && matches!(
+            (tile.domain, spec.key),
+            (EntityDomain::Humidifier, "humidity") | (EntityDomain::WaterHeater, "temperature")
+        );
+    let open = spec.kind == ControlKind::Form
+        && matches!(
+            tile.domain,
+            EntityDomain::Script
+                | EntityDomain::Text
+                | EntityDomain::InputText
+                | EntityDomain::Date
+                | EntityDomain::Time
+                | EntityDomain::Datetime
+                | EntityDomain::InputDatetime
+                | EntityDomain::Conversation
+                | EntityDomain::Tts
+                | EntityDomain::Notify
+        )
+        || (tile.domain == EntityDomain::Todo && spec.key == "add_item")
+        || (tile.domain == EntityDomain::AiTask && spec.key == "generate_data");
+    let icon_key = if matches!(tile.domain, EntityDomain::Cover | EntityDomain::Valve)
+        && matches!(spec.key, "open" | "stop" | "close")
+    {
+        spec.key
+    } else {
+        spec.icon
+    };
     ControlItem {
         key: spec.key.into(),
         label: spec.label.into(),
-        kind: match spec.kind {
-            ControlKind::Button => "button",
-            ControlKind::Slider => "slider",
-            ControlKind::Select => "select",
-            ControlKind::Toggle => "toggle",
-            ControlKind::Form => "form",
+        kind: if uses_value_dial {
+            "dial"
+        } else {
+            match spec.kind {
+                ControlKind::Button => "button",
+                ControlKind::Slider => "slider",
+                ControlKind::Select => "select",
+                ControlKind::Toggle => "toggle",
+                ControlKind::Form => "form",
+            }
         }
         .into(),
         value: value_text(&spec.value).into(),
@@ -245,9 +715,10 @@ fn control(spec: ControlSpec, available: bool) -> ControlItem {
         step: spec.step as f32,
         unit: spec.unit.into(),
         enabled: available && spec.enabled,
-        dangerous: spec.dangerous,
-        icon_key: spec.icon.into(),
-        group: spec.group.into(),
+        dangerous: group.contains("danger"),
+        icon_key: icon_key.into(),
+        group: group.into(),
+        open,
         inputs: ModelRc::new(VecModel::from(
             spec.inputs
                 .into_iter()
@@ -265,6 +736,9 @@ fn control(spec: ControlSpec, available: bool) -> ControlItem {
                     .into(),
                     value: value_text(&field.value).into(),
                     options: strings(field.options),
+                    minimum: field.minimum as f32,
+                    maximum: field.maximum as f32,
+                    step: field.step as f32,
                     required: field.required,
                 })
                 .collect::<Vec<_>>(),
@@ -325,37 +799,67 @@ pub(crate) fn render(ui: &MainWindow, tile: Option<&EntityTile>, german: bool) {
     ui.set_media_can_play(tile.is_some_and(|tile| {
         tile.domain == njorun_app_core::EntityDomain::MediaPlayer && controls::feature(tile, 512)
     }));
+    let specs = tile
+        .map(|tile| {
+            display_controls(tile, german)
+                .into_iter()
+                .filter(|spec| !redundant_visual_action(tile, spec))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    ui.set_entity_presentation(
+        tile.map(|tile| presentation_data(tile, german, &specs))
+            .unwrap_or_default(),
+    );
     if !ui.get_editing_controls() {
-        let specs = tile
-            .map(|tile| display_controls(tile, german))
-            .unwrap_or_default();
+        let Some(tile) = tile else {
+            ui.set_transport_controls(ModelRc::default());
+            ui.set_seek_controls(ModelRc::default());
+            ui.set_entity_controls(ModelRc::default());
+            ui.set_advanced_controls(ModelRc::default());
+            render_media(ui, None);
+            return;
+        };
         let (mut transport, other): (Vec<_>, Vec<_>) = specs
             .into_iter()
-            .partition(|spec| spec.group == "transport");
+            .partition(|spec| compact_transport(tile, spec));
         transport.sort_by_key(|spec| match spec.key {
-            "media_previous" => 0,
-            "media_play" | "media_pause" => 1,
-            "media_next" => 2,
+            "media_previous" | "open" => 0,
+            "media_play" | "media_pause" | "stop" => 1,
+            "media_next" | "close" => 2,
             "media_stop" => 3,
             _ => 4,
         });
         ui.set_transport_controls(ModelRc::new(VecModel::from(
             transport
                 .into_iter()
-                .map(|spec| control(spec, enabled))
+                .map(|spec| control(tile, spec, enabled))
                 .collect::<Vec<_>>(),
         )));
         let (seek, other): (Vec<_>, Vec<_>) =
             other.into_iter().partition(|spec| spec.key == "media_seek");
         ui.set_seek_controls(ModelRc::new(VecModel::from(
             seek.into_iter()
-                .map(|spec| control(spec, enabled))
+                .map(|spec| control(tile, spec, enabled))
                 .collect::<Vec<_>>(),
         )));
-        ui.set_entity_controls(ModelRc::new(VecModel::from(
+        let (primary, advanced): (Vec<_>, Vec<_>) = if tile.domain == EntityDomain::MediaPlayer {
+            (other, Vec::new())
+        } else {
             other
                 .into_iter()
-                .map(|spec| control(spec, enabled))
+                .partition(|spec| !matches!(presentation_group(tile, spec), "secondary" | "danger"))
+        };
+        ui.set_entity_controls(ModelRc::new(VecModel::from(
+            primary
+                .into_iter()
+                .map(|spec| control(tile, spec, enabled))
+                .collect::<Vec<_>>(),
+        )));
+        ui.set_advanced_controls(ModelRc::new(VecModel::from(
+            advanced
+                .into_iter()
+                .map(|spec| control(tile, spec, enabled))
                 .collect::<Vec<_>>(),
         )));
     }
@@ -371,7 +875,7 @@ fn player_data(ui: &MainWindow, tile: &EntityTile, now: f64) -> PlayerData {
             .iter()
             .find(|s| s.key == key)
             .cloned()
-            .map(|s| control(s, ui.get_controls_available()))
+            .map(|s| control(tile, s, ui.get_controls_available()))
             .unwrap_or_default()
     };
     let primary = ["media_pause", "media_play", "media_power_on", "media_stop"]
@@ -578,6 +1082,36 @@ pub(crate) fn action(tile: &EntityTile, key: &str, argument: &str) -> Option<Det
         })
     } else {
         DetailAction::from_ui(key, argument, tile.domain)
+    }
+}
+
+pub(crate) fn initial_detail_query(tile: &EntityTile) -> Option<(&'static str, String)> {
+    if !tile.is_available() || tile.is_stale {
+        return None;
+    }
+    match tile.domain {
+        EntityDomain::Sensor | EntityDomain::BinarySensor => {
+            Some(("entity:history", "null".to_owned()))
+        }
+        EntityDomain::Weather => controls::for_entity(tile, false)
+            .into_iter()
+            .find(|spec| spec.key == "get_forecasts")
+            .and_then(|spec| {
+                let forecast = spec
+                    .options
+                    .iter()
+                    .find(|option| option.as_str() == "daily")
+                    .or_else(|| spec.options.first())?
+                    .clone();
+                Some(("entity:get_forecasts", forecast))
+            }),
+        EntityDomain::Calendar => Some((
+            "entity:get_events",
+            serde_json::json!({"duration":"P7D"}).to_string(),
+        )),
+        EntityDomain::Todo => Some(("entity:get_items", "{}".to_owned())),
+        EntityDomain::Schedule => Some(("entity:get_schedule", "{}".to_owned())),
+        _ => None,
     }
 }
 
@@ -1023,6 +1557,10 @@ fn response_rows_into_ui(ui: &MainWindow, value: &Value, media_query: bool) {
             row.secondary_action = SharedString::default();
         }
     }
+    let domain = ui.get_entity_presentation().domain;
+    let (history, caption) = history_projection(&rows, domain.as_str());
+    ui.set_history_points(ModelRc::new(VecModel::from(history)));
+    ui.set_history_caption(caption.into());
     ui.set_entity_error("".into());
     ui.set_entity_result_message(
         if rows.is_empty() {
@@ -1044,6 +1582,53 @@ fn response_rows_into_ui(ui: &MainWindow, value: &Value, media_query: bool) {
     );
     ui.set_entity_results(ModelRc::new(VecModel::from(rows)));
     ui.set_showing_results(true);
+}
+
+fn history_projection(rows: &[ResultItem], domain: &str) -> (Vec<HistoryPoint>, String) {
+    if domain == "binary_sensor" {
+        let points = rows
+            .iter()
+            .rev()
+            .take(48)
+            .map(|row| HistoryPoint {
+                fraction: if row.title == "on" { 1.0 } else { 0.08 },
+                label: row.title.clone(),
+            })
+            .collect::<Vec<_>>();
+        return (points, "State changes".to_owned());
+    }
+    if domain != "sensor" {
+        return (Vec::new(), String::new());
+    }
+    let values = rows
+        .iter()
+        .filter_map(|row| {
+            row.title
+                .parse::<f32>()
+                .ok()
+                .filter(|value| value.is_finite())
+        })
+        .collect::<Vec<_>>();
+    if values.is_empty() {
+        return (Vec::new(), String::new());
+    }
+    let minimum = values.iter().copied().fold(f32::INFINITY, f32::min);
+    let maximum = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let span = (maximum - minimum).max(f32::EPSILON);
+    let points = values
+        .iter()
+        .rev()
+        .take(48)
+        .map(|value| HistoryPoint {
+            fraction: if (maximum - minimum).abs() <= f32::EPSILON {
+                0.5
+            } else {
+                (*value - minimum) / span
+            },
+            label: value.to_string().into(),
+        })
+        .collect::<Vec<_>>();
+    (points, format!("{minimum:.1}–{maximum:.1}"))
 }
 
 /// Selects one missing thumbnail from the current six-row library page.

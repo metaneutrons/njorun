@@ -640,6 +640,7 @@ mod tests {
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect(),
                 last_updated: None,
+                last_changed: None,
             }),
             is_stale: false,
             command_enabled: true,

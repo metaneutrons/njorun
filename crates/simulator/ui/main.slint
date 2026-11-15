@@ -45,6 +45,8 @@ global Icons {
             : key == "previous" ? @image-url("../../../assets/icons/skip-previous.svg")
             : key == "power" ? @image-url("../../../assets/icons/power.svg")
             : key == "stop" ? @image-url("../../../assets/icons/media-stop.svg")
+            : key == "open" ? @image-url("../../../assets/icons/arrow-up.svg")
+            : key == "close" ? @image-url("../../../assets/icons/arrow-down.svg")
             : key == "mute" ? @image-url("../../../assets/icons/media-muted.svg")
             : key == "volume" ? @image-url("../../../assets/icons/media-volume.svg")
             : key == "source" ? @image-url("../../../assets/icons/media-source.svg")
@@ -116,6 +118,7 @@ export struct InstanceItem {
 export struct ClimateData {
     current: string,
     current-known: bool,
+    current-value: float,
     target: string,
     target-known: bool,
     target-value: float,
@@ -172,7 +175,21 @@ export struct InputItem {
     kind: string,
     value: string,
     options: [string],
+    minimum: float,
+    maximum: float,
+    step: float,
     required: bool,
+}
+
+export struct EntityPresentationData {
+    domain: string,
+    family: string,
+    eyebrow: string,
+    headline: string,
+    supporting: string,
+    has-secondary: bool,
+    active: bool,
+    visual-value: float,
 }
 
 export struct ControlItem {
@@ -190,6 +207,7 @@ export struct ControlItem {
     dangerous: bool,
     icon-key: string,
     group: string,
+    open: bool,
 }
 
 export struct ResultItem {
@@ -204,11 +222,17 @@ export struct ResultItem {
     secondary-argument: string,
 }
 
+export struct HistoryPoint {
+    fraction: float,
+    label: string,
+}
+
 export struct DetailsItem {
     entity-id: string,
     name: string,
     value: string,
     update-time: string,
+    timestamp-label: string,
     reason: string,
     attributes: string,
     icon: EntityIcon,
@@ -316,6 +340,11 @@ component LevelSlider inherits Rectangle {
     in property <bool> prominent: false;
     in property <int> decimals: 2;
     in property <bool> time-display: false;
+    in property <bool> temperature-scale: false;
+    in property <bool> show-range: false;
+    in property <bool> show-stepper: false;
+    in property <string> range-start-label;
+    in property <string> range-end-label;
     callback committed(float);
     accessible-role: slider;
     accessible-label: root.label;
@@ -340,7 +369,7 @@ component LevelSlider inherits Rectangle {
     private property <float> fraction: root.maximum > root.minimum
         ? Math.clamp((root.shown - root.minimum) / (root.maximum - root.minimum), 0, 1) : 0;
 
-    height: root.prominent ? 118px : 96px;
+    height: root.show-stepper ? 190px : root.prominent ? 118px : root.show-range ? 122px : 96px;
     opacity: root.enabled ? 1 : 0.45;
     changed value => { root.holding = false; }
     Timer {
@@ -371,8 +400,11 @@ component LevelSlider inherits Rectangle {
         track := Rectangle {
             height: 44px;
             border-radius: 22px;
-            background: Palette.inactive-surface;
+            background: root.temperature-scale
+                ? @linear-gradient(90deg, #ffad5c 0%, #ffe0a3 38%, #f1f3e9 54%, #91c8ff 100%)
+                : Palette.inactive-surface;
             Rectangle {
+                visible: !root.temperature-scale;
                 x: 0px;
                 width: max(44px, parent.width * root.fraction);
                 height: parent.height;
@@ -407,6 +439,177 @@ component LevelSlider inherits Rectangle {
                 }
                 moved => { if root.dragging { root.pick(self.mouse-x); } }
             }
+        }
+        if root.show-range: HorizontalLayout {
+            Text {
+                text: root.range-start-label != "" ? root.range-start-label
+                    : Math.round(root.minimum * Math.pow(10, root.decimals)) / Math.pow(10, root.decimals) + (root.unit == "" ? "" : " " + root.unit);
+                color: Palette.muted;
+                font-size: 15px;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: root.range-end-label != "" ? root.range-end-label
+                    : Math.round(root.maximum * Math.pow(10, root.decimals)) / Math.pow(10, root.decimals) + (root.unit == "" ? "" : " " + root.unit);
+                color: Palette.muted;
+                font-size: 15px;
+            }
+        }
+        if root.show-stepper: HorizontalLayout {
+            height: 56px;
+            spacing: 28px;
+            Rectangle { horizontal-stretch: 1; }
+            for delta in [-1, 1]: Rectangle {
+                width: 56px; height: 56px; border-radius: 28px;
+                background: Palette.surface-alt; border-width: 1px; border-color: Palette.border;
+                accessible-role: button;
+                accessible-label: delta < 0 ? "Decrease" : "Increase";
+                accessible-action-default => { if root.enabled { root.commit-accessible(root.shown + delta * root.step); } }
+                Text {
+                    text: delta < 0 ? "−" : "+"; color: Palette.text; font-size: 35px;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+                TouchArea { enabled: root.enabled; clicked => { root.commit-accessible(root.shown + delta * root.step); } }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+}
+
+component ValueDial inherits Rectangle {
+    in property <string> label;
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <float> step: 1;
+    in property <float> value;
+    in property <string> unit;
+    in property <bool> enabled: true;
+    callback committed(float);
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-value: root.shown;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+    accessible-action-set-value(v) => {
+        if root.enabled && v.is-float() { root.commit-value(v.to-float()); }
+    }
+    accessible-action-increment => { if root.enabled { root.commit-value(root.shown + root.step); } }
+    accessible-action-decrement => { if root.enabled { root.commit-value(root.shown - root.step); } }
+
+    min-height: min(root.width, 320px);
+    preferred-height: min(root.width, 380px);
+    background: transparent;
+    private property <bool> dragging: false;
+    private property <bool> holding: false;
+    private property <float> preview: root.value;
+    private property <float> shown: (root.dragging || root.holding) ? root.preview : root.value;
+    private property <float> ratio: root.maximum > root.minimum
+        ? Math.clamp((root.shown - root.minimum) / (root.maximum - root.minimum), 0, 1) : 0;
+    private property <angle> knob-angle: -210deg + root.ratio * 240deg;
+    private property <length> diameter: min(root.width, root.height);
+    private property <length> radius: root.diameter * 0.36;
+    opacity: root.enabled ? 1 : 0.45;
+    changed value => { if (!root.dragging) { root.holding = false; root.preview = root.value; } }
+    Timer {
+        interval: 2500ms;
+        running: root.holding && !root.dragging;
+        triggered => { root.holding = false; }
+    }
+    pure function snap(raw: float) -> float {
+        return Math.clamp(root.minimum + Math.round((raw - root.minimum) / root.step) * root.step, root.minimum, root.maximum);
+    }
+    function commit-value(raw: float) {
+        root.preview = root.snap(raw);
+        root.holding = true;
+        root.committed(root.preview);
+    }
+    function pick(x: length, y: length) {
+        root.preview = root.snap(root.minimum + Math.clamp(
+            ((Math.atan2((y - root.diameter / 2) / 1px, (x - root.width / 2) / 1px) > 30deg
+                ? Math.atan2((y - root.diameter / 2) / 1px, (x - root.width / 2) / 1px) - 1turn
+                : Math.atan2((y - root.diameter / 2) / 1px, (x - root.width / 2) / 1px)) + 210deg) / 240deg,
+            0, 1
+        ) * (root.maximum - root.minimum));
+    }
+
+    Path {
+        x: (root.width - root.diameter) / 2;
+        width: root.diameter; height: root.diameter;
+        viewbox-width: 100; viewbox-height: 100;
+        commands: "M 17.09 69 A 38 38 0 1 1 82.91 69";
+        fill: transparent;
+        stroke: Palette.inactive-surface;
+        stroke-width: max(13px, root.diameter * 0.052);
+        stroke-line-cap: round;
+    }
+    Path {
+        visible: root.ratio > 0.002;
+        x: (root.width - root.diameter) / 2;
+        width: root.diameter; height: root.diameter;
+        viewbox-width: 100; viewbox-height: 100;
+        commands: "M 17.09 69 A 38 38 0 " + (root.ratio > 0.75 ? "1" : "0") + " 1 "
+            + (50 + 38 * Math.cos(root.knob-angle)) + " "
+            + (50 + 38 * Math.sin(root.knob-angle));
+        fill: transparent;
+        stroke: Palette.accent-fill;
+        stroke-width: max(13px, root.diameter * 0.052);
+        stroke-line-cap: round;
+    }
+    Rectangle {
+        width: max(24px, root.diameter * 0.072); height: self.width;
+        border-radius: self.width / 2;
+        x: root.width / 2 + root.radius * Math.cos(root.knob-angle) - self.width / 2;
+        y: root.diameter / 2 + root.radius * Math.sin(root.knob-angle) - self.height / 2;
+        background: #ffffff;
+        border-width: max(3px, root.diameter * 0.01);
+        border-color: Palette.accent-line;
+    }
+    VerticalLayout {
+        x: (root.width - root.diameter * 0.62) / 2;
+        y: root.diameter * 0.25;
+        width: root.diameter * 0.62;
+        height: root.diameter * 0.28;
+        alignment: center;
+        spacing: 6px;
+        Text { text: root.label; color: Palette.muted; font-size: 19px; font-weight: 600; horizontal-alignment: center; overflow: elide; }
+        Text {
+            text: (Math.round(root.shown * 100) / 100) + (root.unit == "" ? "" : " " + root.unit);
+            color: Palette.text; font-size: 48px; font-weight: 650; horizontal-alignment: center; overflow: elide;
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        height: root.height - 78px;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.dragging = true; root.pick(self.mouse-x, self.mouse-y);
+            } else if event.kind == PointerEventKind.up && root.dragging {
+                root.dragging = false; root.holding = true; root.committed(root.preview);
+            } else if event.kind == PointerEventKind.cancel {
+                root.dragging = false; root.preview = root.value;
+            }
+        }
+        moved => { if root.dragging { root.pick(self.mouse-x, self.mouse-y); } }
+    }
+    HorizontalLayout {
+        x: (root.width - 148px) / 2;
+        y: root.height - 66px;
+        width: 148px;
+        height: 56px;
+        spacing: 36px;
+        for delta in [-1, 1]: Rectangle {
+            width: 56px; height: 56px; border-radius: 28px;
+            background: Palette.surface-alt; border-width: 1px; border-color: Palette.border;
+            accessible-role: button;
+            accessible-label: delta < 0 ? "Decrease" : "Increase";
+            accessible-action-default => { if root.enabled { root.commit-value(root.shown + delta * root.step); } }
+            Text {
+                text: delta < 0 ? "−" : "+"; color: Palette.text; font-size: 35px;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            TouchArea { enabled: root.enabled; clicked => { root.commit-value(root.shown + delta * root.step); } }
         }
     }
 }
@@ -552,6 +755,51 @@ component DetailField inherits Rectangle {
     }
 }
 
+component ChoiceChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    callback chosen();
+    height: 52px;
+    border-radius: 26px;
+    background: root.selected ? Palette.accent-fill : Palette.surface-alt;
+    border-width: 1px;
+    border-color: root.selected ? Palette.accent-line : Palette.border;
+    opacity: root.enabled ? 1 : 0.45;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { if root.enabled { root.chosen(); } }
+    Text {
+        x: 16px; width: parent.width - 32px; height: parent.height;
+        text: root.label;
+        color: root.selected ? Palette.page : Palette.text;
+        font-size: 17px; font-weight: root.selected ? 700 : 550;
+        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+    }
+    TouchArea { enabled: root.enabled; clicked => { root.chosen(); } }
+}
+
+component CoverPositionGraphic inherits Rectangle {
+    in property <float> position;
+    width: 78px; height: 86px;
+    background: transparent;
+    Rectangle {
+        x: 7px; y: 4px; width: parent.width - 14px; height: parent.height - 8px;
+        border-radius: 6px; border-width: 4px; border-color: Palette.icon;
+        background: Palette.surface;
+        clip: true;
+        curtain := Rectangle {
+            width: parent.width;
+            height: max(9px, parent.height * (1 - Math.clamp(root.position, 0, 100) / 100));
+            background: Palette.active-surface;
+            for slat in 6: Rectangle {
+                x: 4px; y: (slat + 1) * curtain.height / 7;
+                width: parent.width - 8px; height: 2px; background: Palette.accent-line;
+            }
+        }
+    }
+}
+
 component EntityControlCard inherits Rectangle {
     in property <ControlItem> item;
     in property <bool> german;
@@ -559,7 +807,8 @@ component EntityControlCard inherits Rectangle {
     in property <float> media-position: -1;
     in-out property <[InputItem]> fields: item.inputs;
     private property <bool> editing: false;
-    private property <bool> expanded: false;
+    private property <bool> expanded: item.open;
+    private property <bool> chip-choice: item.kind == "select" && (item.key == "hvac_mode" || item.key == "preset_mode" || item.key == "fan_mode" || item.key == "swing_mode");
     callback action(string, string);
     callback submit(string, [InputItem]);
     callback virtual-key(string);
@@ -609,9 +858,21 @@ component EntityControlCard inherits Rectangle {
                 minimum: item.minimum; maximum: item.maximum; step: item.step;
                 value: item.key == "media_seek" && root.media-position >= 0 ? root.media-position : item.value.to-float(); unit: item.unit;
                 time-display: item.key == "media_seek";
+                temperature-scale: item.key == "color_temp";
+                show-range: item.key != "media_seek" && item.key != "media_volume";
+                show-stepper: item.key == "set_value";
+                range-start-label: item.key == "color_temp" ? (root.german ? "Warm" : "Warm") : "";
+                range-end-label: item.key == "color_temp" ? (root.german ? "Kalt" : "Cool") : "";
                 decimals: item.step < 0.001 ? 6 : item.step < 0.01 ? 3 : 2;
                 committed(value) => { root.action(item.key, value); }
             }
+        }
+        if item.kind == "dial": ValueDial {
+            label: item.label;
+            minimum: item.minimum; maximum: item.maximum; step: item.step;
+            value: item.value.to-float(); unit: item.unit;
+            enabled: item.enabled && root.allow-actions;
+            committed(value) => { root.action(item.key, value); }
         }
         if item.group == "explanation": Text {
             text: item.label; color: Palette.muted; font-size: 20px; wrap: word-wrap;
@@ -621,10 +882,10 @@ component EntityControlCard inherits Rectangle {
             icon: Icons.control(item.icon-key);
             enabled: item.enabled && root.allow-actions;
             danger: item.dangerous;
-            primary: item.kind == "toggle" && item.value == "true";
+            primary: item.group == "primary" || (item.kind == "toggle" && item.value == "true");
             clicked => { root.action(item.key, item.kind == "toggle" ? (item.value == "true" ? "false" : "true") : item.value); }
         }
-        if item.kind == "select": VerticalLayout {
+        if item.kind == "select" && !root.chip-choice: VerticalLayout {
             spacing: 8px;
             ActionButton {
                 label: item.label + (item.value == "" ? "" : " · " + root.choice-label(item.key, item.value));
@@ -640,7 +901,27 @@ component EntityControlCard inherits Rectangle {
                 }
             }
         }
-        if item.kind == "form" && item.group != "explanation": ActionButton {
+        if root.chip-choice: VerticalLayout {
+            spacing: 8px;
+            Text { text: item.label; color: Palette.text; font-size: 20px; font-weight: 650; }
+            Flickable {
+                height: 54px;
+                content-width: max(self.width, item.options.length * 144px + max(0, item.options.length - 1) * 8px);
+                content-height: self.height;
+                chip-row := HorizontalLayout {
+                    width: item.options.length * 144px + max(0, item.options.length - 1) * 8px;
+                    spacing: 8px;
+                    for option in item.options: ChoiceChip {
+                        width: 144px;
+                        label: root.choice-label(item.key, option);
+                        selected: option == item.value;
+                        enabled: item.enabled && root.allow-actions;
+                        chosen => { root.action(item.key, option); }
+                    }
+                }
+            }
+        }
+        if item.kind == "form" && item.group != "explanation" && !item.open: ActionButton {
             label: item.label; icon: Icons.control(item.icon-key); enabled: item.enabled && root.allow-actions; danger: item.dangerous;
             clicked => { root.expanded = !root.expanded; root.editing-changed(root.expanded); }
         }
@@ -670,13 +951,20 @@ component EntityControlCard inherits Rectangle {
                         text: field.value;
                         enabled: item.enabled && root.allow-actions;
                         color: Palette.text; font-size: 22px;
-                        input-type: field.kind == "password" ? InputType.password : InputType.text;
+                        input-type: field.kind == "password" ? InputType.password
+                            : field.kind == "number" ? InputType.decimal : InputType.text;
                         single-line: true;
                         edited => { root.fields[index].value = self.text; }
                         changed has-focus => {
                             if self.has-focus { root.editing = true; root.editing-changed(true); }
                         }
                     }
+                }
+                if field.kind == "number": Text {
+                    text: (root.german ? "Bereich " : "Range ") + field.minimum + "–" + field.maximum
+                        + (root.german ? " · Schritt " : " · Step ") + field.step;
+                    color: Palette.subtle;
+                    font-size: 15px;
                 }
             }
             if root.editing: VirtualKeyboard {
@@ -688,7 +976,7 @@ component EntityControlCard inherits Rectangle {
                 }
             }
             ActionButton {
-                label: root.german ? "Anwenden" : "Apply";
+                label: item.label;
                 enabled: item.enabled && root.allow-actions;
                 danger: item.dangerous;
                 primary: !item.dangerous;
@@ -1664,7 +1952,13 @@ component ClimatePanel inherits Rectangle {
         private property <float> ratio: root.data.target-known
             ? Math.clamp((root.preview-value - root.data.minimum) / max(0.1, root.data.maximum - root.data.minimum), 0, 1)
             : 0;
+        private property <float> low-ratio: Math.clamp((root.data.low-value - root.data.minimum) / max(0.1, root.data.maximum - root.data.minimum), 0, 1);
+        private property <float> high-ratio: Math.clamp((root.data.high-value - root.data.minimum) / max(0.1, root.data.maximum - root.data.minimum), 0, 1);
+        private property <float> current-ratio: Math.clamp((root.data.current-value - root.data.minimum) / max(0.1, root.data.maximum - root.data.minimum), 0, 1);
         private property <angle> knob-angle: -210deg + self.ratio * 240deg;
+        private property <angle> low-angle: -210deg + self.low-ratio * 240deg;
+        private property <angle> high-angle: -210deg + self.high-ratio * 240deg;
+        private property <angle> current-angle: -210deg + self.current-ratio * 240deg;
         private property <color> progress-color: root.data.action == (root.german ? "Heizt" : "Heating") ? Palette.heat : Palette.accent;
         Path {
             width: parent.width; height: parent.height;
@@ -1676,7 +1970,7 @@ component ClimatePanel inherits Rectangle {
             stroke-line-cap: round;
         }
         Path {
-            visible: parent.ratio > 0.002;
+            visible: !root.data.range && parent.ratio > 0.002;
             width: parent.width; height: parent.height;
             viewbox-width: 100; viewbox-height: 100;
             commands: "M 17.09 69 A 38 38 0 " + (parent.ratio > 0.75 ? "1" : "0") + " 1 "
@@ -1687,7 +1981,21 @@ component ClimatePanel inherits Rectangle {
             stroke-width: max(14px, parent.width * 0.055);
             stroke-line-cap: round;
         }
-        if root.data.target-known: Rectangle {
+        Path {
+            visible: root.data.range && parent.high-ratio > parent.low-ratio;
+            width: parent.width; height: parent.height;
+            viewbox-width: 100; viewbox-height: 100;
+            commands: "M " + (50 + 38 * Math.cos(parent.low-angle)) + " "
+                + (50 + 38 * Math.sin(parent.low-angle))
+                + " A 38 38 0 " + (parent.high-ratio - parent.low-ratio > 0.75 ? "1" : "0") + " 1 "
+                + (50 + 38 * Math.cos(parent.high-angle)) + " "
+                + (50 + 38 * Math.sin(parent.high-angle));
+            fill: transparent;
+            stroke: parent.progress-color;
+            stroke-width: max(14px, parent.width * 0.055);
+            stroke-line-cap: round;
+        }
+        if root.data.target-known && !root.data.range: Rectangle {
             width: max(22px, parent.width * 0.07); height: self.width;
             border-radius: self.width / 2;
             x: parent.width / 2 + parent.radius * Math.cos(parent.knob-angle) - self.width / 2;
@@ -1696,13 +2004,40 @@ component ClimatePanel inherits Rectangle {
             border-width: max(3px, parent.width * 0.012);
             border-color: parent.progress-color;
         }
+        if root.data.range: Rectangle {
+            width: max(22px, parent.width * 0.07); height: self.width;
+            border-radius: self.width / 2;
+            x: parent.width / 2 + parent.radius * Math.cos(parent.low-angle) - self.width / 2;
+            y: parent.height / 2 + parent.radius * Math.sin(parent.low-angle) - self.height / 2;
+            background: #ffffff;
+            border-width: max(3px, parent.width * 0.012);
+            border-color: parent.progress-color;
+        }
+        if root.data.range: Rectangle {
+            width: max(22px, parent.width * 0.07); height: self.width;
+            border-radius: self.width / 2;
+            x: parent.width / 2 + parent.radius * Math.cos(parent.high-angle) - self.width / 2;
+            y: parent.height / 2 + parent.radius * Math.sin(parent.high-angle) - self.height / 2;
+            background: #ffffff;
+            border-width: max(3px, parent.width * 0.012);
+            border-color: parent.progress-color;
+        }
+        if root.data.current-known: Rectangle {
+            width: max(12px, parent.width * 0.035); height: self.width;
+            border-radius: self.width / 2;
+            x: parent.width / 2 + parent.radius * 0.82 * Math.cos(parent.current-angle) - self.width / 2;
+            y: parent.height / 2 + parent.radius * 0.82 * Math.sin(parent.current-angle) - self.height / 2;
+            background: Palette.text;
+            border-width: 2px;
+            border-color: Palette.page;
+        }
         VerticalLayout {
             x: parent.width * (parent.width < 340px ? 0.12 : 0.16);
             y: parent.height * 0.20;
             width: parent.width * (parent.width < 340px ? 0.76 : 0.68);
             height: parent.height * 0.50;
             alignment: center; spacing: parent.width < 340px ? 4px : 8px;
-            Text { text: root.data.action; color: Palette.muted; font-size: parent.width < 340px ? 18px : 22px; horizontal-alignment: center; overflow: elide; }
+            Text { text: root.data.action; color: dial.progress-color; font-size: parent.width < 340px ? 18px : 22px; font-weight: 600; horizontal-alignment: center; overflow: elide; }
             Text {
                 text: root.data.target-known ? (root.data.range ? root.data.target : root.display(root.preview-value)) : "—";
                 color: Palette.text;
@@ -1745,7 +2080,7 @@ component ClimatePanel inherits Rectangle {
 
     secondary := Rectangle {
         x: root.wide ? root.width * 0.56 : root.margin;
-        y: root.wide ? 124px : 124px + root.dial-size + 16px;
+        y: root.wide ? 124px : 124px + root.dial-size * 0.78;
         width: root.wide ? root.width - self.x - root.margin : root.width - 2 * root.margin;
         height: root.height - self.y - root.margin;
         Flickable {
@@ -2241,6 +2576,7 @@ export component MainWindow inherits Window {
     in property <string> home-view: "mixed";
     in property <bool> rooms-page: false;
     in property <DetailsItem> details-data;
+    in property <EntityPresentationData> entity-presentation;
     in-out property <bool> dark-mode <=> Palette.dark;
     in-out property <string> color-scheme <=> Palette.scheme;
     in-out property <bool> increased-contrast <=> Palette.increased-contrast;
@@ -2270,10 +2606,13 @@ export component MainWindow inherits Window {
     in property <bool> details-open: false;
     in property <bool> use-entity-controls: false;
     in property <[ControlItem]> entity-controls;
+    in property <[ControlItem]> advanced-controls;
     in property <[ControlItem]> transport-controls;
     in property <[ControlItem]> seek-controls;
     in property <float> media-position;
     in property <[ResultItem]> entity-results;
+    in property <[HistoryPoint]> history-points;
+    in property <string> history-caption;
     in-out property <bool> showing-results: false;
     in property <string> entity-result-message;
     in property <string> entity-error;
@@ -2296,6 +2635,7 @@ export component MainWindow inherits Window {
     in property <image> entity-image;
     in property <string> image-status;
     in-out property <bool> editing-controls: false;
+    in-out property <bool> show-advanced-controls: false;
     in property <bool> details-fullscreen: false;
     in property <bool> display-off: false;
     in property <bool> show-clock: false;
@@ -2763,35 +3103,48 @@ export component MainWindow inherits Window {
             sheet-content := VerticalLayout {
                 padding: root.landscape ? 28px : 24px;
                 spacing: 17px;
-                HorizontalLayout {
-                    spacing: 14px;
+                Rectangle {
+                    height: 60px;
                     Rectangle {
-                        width: 64px;
-                        height: 64px;
-                        border-radius: 18px;
-                        background: Palette.active-surface;
+                        x: 0px;
+                        width: 58px;
+                        height: 58px;
+                        border-radius: 17px;
+                        background: root.entity-presentation.active ? Palette.active-surface : Palette.soft;
                         Image {
                             source: Icons.source(root.details-data.icon);
-                            width: 36px;
-                            height: 36px;
+                            width: 34px;
+                            height: 34px;
                             x: (parent.width - self.width) / 2;
                             y: (parent.height - self.height) / 2;
-                            colorize: Palette.accent;
+                            colorize: root.entity-presentation.active ? Palette.accent : Palette.icon;
                         }
                     }
                     VerticalLayout {
+                        x: 72px;
+                        y: 0px;
+                        width: parent.width - 146px;
+                        height: parent.height;
                         alignment: center;
-                        spacing: 5px;
+                        spacing: 3px;
                         Text {
-                            text: root.german ? "Details" : "Details";
+                            text: root.details-data.name;
                             color: Palette.text;
-                            font-size: 20px;
+                            font-size: 24px;
                             font-weight: 650;
                             overflow: elide;
                         }
+                        Text {
+                            text: root.entity-presentation.headline;
+                            color: root.details-data.unavailable ? Palette.subtle : Palette.muted;
+                            font-size: 17px;
+                            font-weight: 550;
+                            overflow: elide;
+                        }
                     }
-                    Rectangle { horizontal-stretch: 1; }
                     Rectangle {
+                        x: parent.width - self.width;
+                        y: 0px;
                         width: 60px;
                         height: 60px;
                         accessible-role: button;
@@ -2812,7 +3165,9 @@ export component MainWindow inherits Window {
 
                 Rectangle {
                     vertical-stretch: 1;
-                    preferred-height: detail-body.preferred-height;
+                    min-height: root.details-fullscreen || root.landscape ? 0px : 240px;
+                    preferred-height: root.details-fullscreen || root.landscape
+                        ? 0px : min(detail-body.preferred-height, root.height - 130px);
                     clip: true;
                     // Where more content follows, the bottom edge fades out as the cue to swipe up.
                     Rectangle {
@@ -2828,7 +3183,12 @@ export component MainWindow inherits Window {
                     }
                 detail-flick := Flickable {
                     in property <bool> showing-response: root.showing-results;
+                    in property <string> entity-key: root.details-data.entity-id;
                     changed showing-response => { self.content-y = 0px; }
+                    changed entity-key => {
+                        self.content-y = 0px;
+                        root.show-advanced-controls = false;
+                    }
                     width: parent.width;
                     height: parent.height;
                     content-width: self.width;
@@ -2836,20 +3196,85 @@ export component MainWindow inherits Window {
                     detail-body := VerticalLayout {
                         width: parent.width;
                         spacing: 16px;
-                        Text {
-                            text: root.details-data.name;
-                            color: Palette.text;
-                            font-size: 28px;
-                            font-weight: 600;
-                            wrap: word-wrap;
+                        if root.entity-presentation.family == "image": Rectangle {
+                            height: root.entity-image.width > 0
+                                ? min(self.width * root.entity-image.height / root.entity-image.width, 520px)
+                                : 280px;
+                            border-radius: 22px;
+                            clip: true;
+                            background: Palette.surface-alt;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            if root.entity-image.width > 0: Image {
+                                source: root.entity-image;
+                                width: parent.width;
+                                height: parent.height;
+                                image-fit: contain;
+                            }
+                            if root.entity-image.width == 0: VerticalLayout {
+                                alignment: center;
+                                spacing: 12px;
+                                Image {
+                                    source: Icons.source(root.details-data.icon);
+                                    width: 56px;
+                                    height: 56px;
+                                    colorize: Palette.subtle;
+                                }
+                                Text {
+                                    text: root.image-status != "" ? root.image-status
+                                        : (root.german ? "Kein Bild verfügbar" : "No image available");
+                                    color: Palette.muted;
+                                    font-size: 20px;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
                         }
-                        if root.use-entity-controls && root.entity-image.width > 0: Image {
-                            source: root.entity-image;
-                            height: min(self.width * root.entity-image.height / root.entity-image.width, root.details-data.control == "camera" ? 520px : 260px);
-                            image-fit: contain;
-                        }
-                        if root.use-entity-controls && root.image-status != "": Text {
-                            text: root.image-status; color: Palette.muted; font-size: 20px; wrap: word-wrap;
+                        if root.entity-presentation.family != "image": Rectangle {
+                            min-height: root.entity-presentation.family == "toggle"
+                                || root.entity-presentation.family == "trigger"
+                                || root.entity-presentation.family == "security" ? 280px : 190px;
+                            border-radius: 24px;
+                            background: root.entity-presentation.active ? Palette.active-surface : Palette.surface-alt;
+                            border-width: 1px;
+                            border-color: root.entity-presentation.active ? Palette.accent : Palette.border;
+                            VerticalLayout {
+                                padding: 22px;
+                                alignment: center;
+                                spacing: 12px;
+                                Text {
+                                    text: root.entity-presentation.eyebrow.to-uppercase();
+                                    color: root.entity-presentation.active ? Palette.accent : Palette.muted;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                    letter-spacing: 1.2px;
+                                    horizontal-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    if root.entity-presentation.domain == "cover": CoverPositionGraphic {
+                                        position: root.entity-presentation.visual-value;
+                                    }
+                                    if root.entity-presentation.domain != "cover": Image {
+                                        source: Icons.source(root.details-data.icon);
+                                        width: 56px;
+                                        height: 56px;
+                                        colorize: root.entity-presentation.active ? Palette.accent : Palette.icon;
+                                    }
+                                }
+                                Text {
+                                    text: root.entity-presentation.headline;
+                                    color: Palette.text;
+                                    font-size: root.entity-presentation.domain == "datetime"
+                                        || root.entity-presentation.domain == "input_datetime" ? 30px
+                                        : root.entity-presentation.family == "numeric"
+                                        || root.entity-presentation.family == "measurement"
+                                        || root.entity-presentation.family == "value" ? 46px : 34px;
+                                    font-weight: 680;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
                         }
                         if root.media-title != "" && root.use-entity-controls: VerticalLayout {
                             spacing: 8px;
@@ -2871,14 +3296,6 @@ export component MainWindow inherits Window {
                                 action(key, value) => { root.detail-action(root.details-data.entity-id, "entity:" + key, value); }
                             }
                         }
-                        if root.media-title == "" || !root.use-entity-controls: Text {
-                            text: root.details-data.value;
-                            color: root.details-data.unavailable || root.details-data.control == "slider"
-                                ? Palette.subtle : Palette.accent;
-                            font-size: root.details-data.control == "slider" ? 18px : 40px;
-                            font-weight: 650;
-                            wrap: word-wrap;
-                        }
                         if root.entity-error != "": Text {
                             text: root.entity-error; color: Palette.error; font-size: 20px; wrap: word-wrap;
                         }
@@ -2893,13 +3310,37 @@ export component MainWindow inherits Window {
                             }
                         }
                         if root.use-entity-controls && !root.showing-results: VerticalLayout {
-                            spacing: 20px;
+                            spacing: 16px;
                             for control in root.entity-controls: EntityControlCard {
                                 item: control; german: root.german; allow-actions: root.controls-available;
                                 action(key, value) => { root.detail-action(root.details-data.entity-id, "entity:" + key, value); }
                                 submit(key, fields) => { root.control-submit(root.details-data.entity-id, key, fields); }
                                 virtual-key(key) => { root.virtual-key(key); }
                                 editing-changed(editing) => { root.editing-controls = editing; }
+                            }
+                            if root.entity-presentation.has-secondary: ActionButton {
+                                label: root.show-advanced-controls
+                                    ? (root.german ? "Weniger Steuerungen" : "Fewer controls")
+                                    : (root.german ? "Weitere Steuerungen" : "More controls");
+                                icon: @image-url("../../../assets/icons/chevron-right.svg");
+                                clicked => { root.show-advanced-controls = !root.show-advanced-controls; }
+                            }
+                            if root.show-advanced-controls: VerticalLayout {
+                                spacing: 16px;
+                                Text {
+                                    text: root.german ? "ERWEITERT" : "ADVANCED";
+                                    color: Palette.muted;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                    letter-spacing: 1.2px;
+                                }
+                                for control in root.advanced-controls: EntityControlCard {
+                                    item: control; german: root.german; allow-actions: root.controls-available;
+                                    action(key, value) => { root.detail-action(root.details-data.entity-id, "entity:" + key, value); }
+                                    submit(key, fields) => { root.control-submit(root.details-data.entity-id, key, fields); }
+                                    virtual-key(key) => { root.virtual-key(key); }
+                                    editing-changed(editing) => { root.editing-controls = editing; }
+                                }
                             }
                         }
                         if root.showing-results: HorizontalLayout {
@@ -2912,6 +3353,38 @@ export component MainWindow inherits Window {
                                 label: root.german ? "Mediathek" : "Library";
                                 enabled: root.controls-available;
                                 clicked => { root.detail-action(root.details-data.entity-id, "entity:media_browse", "{}"); }
+                            }
+                        }
+                        if root.showing-results && root.history-points.length > 0: Rectangle {
+                            height: 190px;
+                            border-radius: 18px;
+                            background: Palette.surface-alt;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            Text {
+                                x: 18px; y: 14px; width: parent.width - 36px; height: 28px;
+                                text: root.german ? "Letzte 24 Stunden" : "Last 24 hours";
+                                color: Palette.text; font-size: 20px; font-weight: 650;
+                            }
+                            Text {
+                                x: 18px; y: 42px; width: parent.width - 36px; height: 24px;
+                                text: root.history-caption; color: Palette.muted; font-size: 16px; overflow: elide;
+                            }
+                            plot := Rectangle {
+                                x: 18px; y: 74px; width: parent.width - 36px; height: 96px;
+                                background: transparent;
+                                Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Palette.border; }
+                                for point[index] in root.history-points: Rectangle {
+                                    private property <length> slot: plot.width / max(1, root.history-points.length);
+                                    x: index * self.slot + 1px;
+                                    y: parent.height - self.height;
+                                    width: max(3px, self.slot - 3px);
+                                    height: max(4px, (parent.height - 2px) * point.fraction);
+                                    border-radius: min(self.width, 4px) / 2;
+                                    background: Palette.accent-fill;
+                                    accessible-role: text;
+                                    accessible-label: point.label;
+                                }
                             }
                         }
                         if root.showing-results && root.entity-result-message != "": Text { text: root.entity-result-message; color: Palette.muted; font-size: 20px; wrap: word-wrap; }
@@ -3076,14 +3549,14 @@ export component MainWindow inherits Window {
                             wrap: word-wrap;
                         }
                         if root.details-data.update-time != "": Text {
-                            text: (root.german ? "Aktualisiert: " : "Updated: ") + root.details-data.update-time;
+                            text: root.details-data.timestamp-label + ": " + root.details-data.update-time;
                             color: Palette.muted;
                             font-size: 16px;
                             wrap: word-wrap;
                         }
-                        if root.details-data.attributes != "": DetailField {
-                            label: "Details";
-                            value: root.details-data.attributes;
+                        if root.entity-presentation.supporting != "": DetailField {
+                            label: root.german ? "Informationen" : "Information";
+                            value: root.entity-presentation.supporting;
                             dark-mode: root.dark-mode;
                         }
                     }

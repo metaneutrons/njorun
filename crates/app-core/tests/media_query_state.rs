@@ -29,6 +29,7 @@ fn query_core() -> AppCore {
         state: "playing".to_owned(),
         attributes: BTreeMap::from([("supported_features".to_owned(), json!(131_073))]),
         last_updated: None,
+        last_changed: None,
     }];
     let mut core = AppCore::default();
     core.set_connection(ConnectionStatus::Ready);
