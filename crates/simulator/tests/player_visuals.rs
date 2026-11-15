@@ -551,23 +551,23 @@ fn pixel_at(pixels: &[Rgb565Pixel], width: u32, x: u32, y: u32) -> Rgb565Pixel {
 
 fn assert_landscape_progress_rail(pixels: &[Rgb565Pixel]) {
     assert_eq!(
-        pixel_at(pixels, 1280, 628, 400),
-        pixel_at(pixels, 1280, 650, 400),
+        pixel_at(pixels, 1280, 628, 384),
+        pixel_at(pixels, 1280, 650, 384),
         "the progress fill must start at the left edge of its track"
     );
     assert_ne!(
-        pixel_at(pixels, 1280, 623, 400),
-        pixel_at(pixels, 1280, 628, 400),
+        pixel_at(pixels, 1280, 623, 384),
+        pixel_at(pixels, 1280, 628, 384),
         "the progress track must begin at x=624"
     );
     assert_ne!(
-        pixel_at(pixels, 1280, 650, 400),
-        pixel_at(pixels, 1280, 850, 400),
+        pixel_at(pixels, 1280, 650, 384),
+        pixel_at(pixels, 1280, 850, 384),
         "the known position must fill only the left part of the track"
     );
     assert_eq!(
-        pixel_at(pixels, 1280, 850, 400),
-        pixel_at(pixels, 1280, 1235, 400),
+        pixel_at(pixels, 1280, 850, 384),
+        pixel_at(pixels, 1280, 1235, 384),
         "the unfilled rail must reach the right edge at x=1240"
     );
 }
@@ -715,9 +715,9 @@ fn native_media_player_screens_and_interactions_cover_states_and_palettes() {
                             assert_landscape_progress_rail(&pixels);
                         }
                         if case == "long-metadata" && orientation == "landscape" {
-                            let background = pixel_at(&pixels, width, 600, 380);
+                            let background = pixel_at(&pixels, width, 600, 356);
                             assert!(
-                                (624..1240).all(|x| pixel_at(&pixels, width, x, 380) == background),
+                                (624..1240).all(|x| pixel_at(&pixels, width, x, 356) == background),
                                 "long metadata must not overflow toward the seek controls"
                             );
                         }
@@ -889,23 +889,81 @@ fn native_media_player_screens_and_interactions_cover_states_and_palettes() {
         scaled_ui.on_detail_action(move |_, key, _| {
             actions_by_callback.borrow_mut().push(key.to_string());
         });
-        let _ = render(scaled_ui, scaled_window, 800, 1280);
-        let logical_width = 800.0 / scale;
-        let logical_height = 1280.0 / scale;
-        let cover_factor = if logical_height < 900.0 { 0.23 } else { 0.30 };
-        let cover_size = (logical_height * cover_factor)
-            .max(132.0)
-            .min(logical_width - 64.0);
-        click_at(
-            scaled_ui,
-            logical_width / 2.0,
-            128.0 + cover_size + 28.0 + 104.0 + 52.0,
-        );
-        assert_eq!(
-            actions.borrow().as_slice(),
-            ["entity:media_pause"],
-            "primary transport must be visible and clickable at {scale:.0}% scale",
-        );
+        for (width, height) in [(800, 1280), (1280, 800)] {
+            let _ = render(scaled_ui, scaled_window, width, height);
+            let logical_width =
+                f32::from(u16::try_from(width).expect("test width is 16-bit")) / scale;
+            let logical_height =
+                f32::from(u16::try_from(height).expect("test height is 16-bit")) / scale;
+            let wide = logical_width > logical_height;
+            let compact = if wide {
+                logical_height < 700.0
+            } else {
+                logical_height < 1120.0 || logical_width < 640.0
+            };
+            let ultra_compact = if wide {
+                logical_height < 480.0
+            } else {
+                logical_height < 700.0
+            };
+            let margin = if wide { 40.0 } else { 32.0 };
+            let content_gap = if wide { 24.0 } else { 32.0 };
+            let viewport_height = logical_height - (margin + 64.0 + content_gap) - margin - 88.0;
+            let info_height = if ultra_compact && wide {
+                280.0
+            } else if compact {
+                344.0
+            } else {
+                432.0
+            };
+            let visible_info_height = if ultra_compact {
+                if wide { 144.0 } else { 208.0 }
+            } else {
+                info_height
+            };
+            let cover_gap = if compact { 16.0 } else { 24.0 };
+            let cover_size = if wide {
+                520.0_f32
+                    .min(logical_width * 0.40625)
+                    .min((viewport_height - 24.0).max(120.0))
+            } else {
+                560.0_f32
+                    .min(logical_width - if compact { 64.0 } else { 96.0 })
+                    .min((viewport_height - 12.0 - cover_gap - visible_info_height).max(132.0))
+            };
+            let horizontal_inner = 2.0_f32.mul_add(-margin, logical_width);
+            let info_width = if wide {
+                horizontal_inner - cover_size - 64.0
+            } else {
+                640.0_f32.min(horizontal_inner)
+            };
+            let info_y = if wide {
+                ((viewport_height - info_height) / 2.0).max(0.0)
+            } else {
+                12.0 + cover_size + cover_gap
+            };
+            let transport_y = if ultra_compact && wide {
+                40.0
+            } else if compact {
+                104.0
+            } else {
+                256.0
+            };
+            let x = if wide {
+                margin + cover_size + 64.0 + info_width / 2.0
+            } else {
+                logical_width / 2.0
+            };
+            let y = margin + 64.0 + content_gap + info_y + transport_y + 52.0;
+            actions.borrow_mut().clear();
+            click_at(scaled_ui, x, y);
+            assert_eq!(
+                actions.borrow().as_slice(),
+                ["entity:media_pause"],
+                "primary transport must be visible and clickable at {}% scale in {width}x{height}",
+                scale * 100.0,
+            );
+        }
     }
 
     // The queue options button opens a real overlay from a result card. A large pixel delta
