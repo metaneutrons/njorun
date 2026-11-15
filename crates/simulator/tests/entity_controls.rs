@@ -456,6 +456,9 @@ fn generated_entity_controls_render_and_preserve_action_values() {
 
     // Every original and added domain goes through the actual renderer adapter. The fixture
     // supplies broad but bounded attributes so capability-dependent rows are generated.
+    let review_directory =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/entity-controls-review");
+    fs::create_dir_all(&review_directory).expect("create entity review output directory");
     let mut rendered_domains = 0;
     let mut controls_seen = 0;
     for domain in all_domains() {
@@ -469,6 +472,12 @@ fn generated_entity_controls_render_and_preserve_action_values() {
         assert!(transport.row_count() + entity.row_count() <= 80);
         let pixels = render(&ui, &window, 800, 1280);
         assert_ne!(pixels.len(), 0);
+        save_png(
+            &review_directory.join(format!("{}.png", domain.service_domain())),
+            &pixels,
+            800,
+            1280,
+        );
         rendered_domains += 1;
     }
     assert_eq!(rendered_domains, 60, "rendered all current entity domains");

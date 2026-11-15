@@ -1888,7 +1888,7 @@ component MediaPlayer inherits Rectangle {
     if root.section == "player": Flickable {
         x: root.margin; y: root.margin + 64px + root.content-gap;
         width: root.width - 2 * root.margin;
-        height: root.height - self.y - root.margin - 88px;
+        height: root.height - self.y - root.margin - 82px;
         content-width: self.width; content-height: max(self.height, root.content-min);
         Rectangle {
             x: root.wide ? 0px : (parent.width - root.cover-size) / 2;
@@ -2009,7 +2009,7 @@ component MediaPlayer inherits Rectangle {
                 }
             }
             if !root.empty-playback: Rectangle {
-                x: 0px; y: root.ultra-compact-player && root.wide ? 224px : root.compact-player ? 288px : 376px; width: parent.width; height: 56px;
+                x: 0px; y: root.ultra-compact-player && root.wide ? 230px : root.compact-player ? 294px : 382px; width: parent.width; height: 56px;
                 PlayerButton {
                     x: 0px; y: 0px;
                     visible: root.data.mute.key != ""; surface: true;
