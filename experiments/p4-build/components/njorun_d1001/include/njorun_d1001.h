@@ -93,6 +93,24 @@ esp_err_t njorun_d1001_touch_init(void);
 /** Poll the primary touch point. A released screen returns pressed=false. */
 esp_err_t njorun_d1001_touch_read(njorun_d1001_touch_point_t *point);
 
+/** Initialize the D1001 ES8311 speaker adapter at 16 kHz, stereo, signed 16-bit PCM. */
+esp_err_t njorun_d1001_audio_init(void);
+/** Whether the speaker adapter initialized successfully. */
+bool njorun_d1001_audio_available(void);
+/** Open an audio clip at volume 0 through 100. Playback belongs to one worker task. */
+esp_err_t njorun_d1001_audio_begin(uint8_t volume);
+/** Write one PCM chunk: at most 2048 bytes, aligned to a stereo 16-bit frame. */
+esp_err_t njorun_d1001_audio_write(const uint8_t *pcm, size_t bytes);
+/** Mute, stop TX, and scrub its DMA buffers before the next clip. */
+esp_err_t njorun_d1001_audio_end(void);
+
+/** Mount the `reserve` data partition at /assets, formatting only erased flash. */
+esp_err_t njorun_d1001_asset_storage_init(void);
+/** Whether the asset filesystem is mounted and available. */
+bool njorun_d1001_asset_storage_available(void);
+/** Return LittleFS total and used bytes for Home Assistant reporting. */
+esp_err_t njorun_d1001_asset_storage_info(uint32_t *total_bytes, uint32_t *used_bytes);
+
 /**
  * Power the D1001 camera, capture one down-sampled RAW8 brightness statistic and power it off.
  *

@@ -12,3 +12,57 @@ install_firmware:
       default: false
       selector:
         boolean:
+notify:
+  target:
+    entity:
+      integration: njorun
+      domain: notify
+  fields:
+    id:
+      required: true
+      example: "welcome_home"
+      selector:
+        text:
+    title:
+      required: true
+      example: "Welcome"
+      selector:
+        text:
+    message:
+      required: true
+      example: "You are home."
+      selector:
+        text:
+          multiline: true
+    severity:
+      required: true
+      default: "info"
+      selector:
+        select:
+          translation_key: notification_severity
+          options:
+            - info
+            - success
+            - warning
+            - error
+            - alarm
+    timeout_s:
+      required: true
+      default: 60
+      selector:
+        number:
+          min: 0
+          max: 86400
+          step: 1
+          mode: box
+dismiss_notification:
+  target:
+    entity:
+      integration: njorun
+      domain: notify
+  fields:
+    id:
+      required: true
+      example: "welcome_home"
+      selector:
+        text:

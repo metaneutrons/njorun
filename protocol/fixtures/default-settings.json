@@ -25,5 +25,37 @@
   "favorites": [],
   "room_order": [],
   "entity_order": {},
-  "excluded_entities": []
+  "excluded_entities": [],
+  "notification_audio": {
+    "info": {
+      "mode": "mute",
+      "sound": "chime",
+      "volume": 50,
+      "interval_s": 30
+    },
+    "success": {
+      "mode": "mute",
+      "sound": "success",
+      "volume": 50,
+      "interval_s": 30
+    },
+    "warning": {
+      "mode": "mute",
+      "sound": "warning",
+      "volume": 50,
+      "interval_s": 30
+    },
+    "error": {
+      "mode": "mute",
+      "sound": "error",
+      "volume": 50,
+      "interval_s": 30
+    },
+    "alarm": {
+      "mode": "mute",
+      "sound": "alarm",
+      "volume": 50,
+      "interval_s": 30
+    }
+  }
 }

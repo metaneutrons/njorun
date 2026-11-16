@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-use crate::{DashboardOrder, RoomId};
+use crate::{DashboardOrder, RoomId, notifications::audio::AudioProfiles};
 
 /// Orientations the tablet can show, as named by `Orientation::key`.
 pub const ORIENTATIONS: [&str; 4] = [
@@ -79,6 +79,8 @@ pub struct Settings {
     pub camera_motion_enabled: bool,
     /// Camera motion sensitivity from 1 (least sensitive) through 100 (most sensitive).
     pub camera_motion_sensitivity: u8,
+    /// Sound policy for each Home Assistant notification severity.
+    pub notification_audio: AudioProfiles,
     pub entity_names: BTreeMap<String, String>,
     pub room_names: BTreeMap<String, String>,
     pub room_icons: BTreeMap<String, String>,
@@ -140,6 +142,8 @@ struct SettingsWire {
     #[serde(default = "default_camera_motion_sensitivity")]
     camera_motion_sensitivity: u8,
     #[serde(default)]
+    notification_audio: AudioProfiles,
+    #[serde(default)]
     entity_names: BTreeMap<String, String>,
     #[serde(default)]
     room_names: BTreeMap<String, String>,
@@ -197,6 +201,7 @@ impl<'de> Deserialize<'de> for Settings {
             reduced_motion: wire.reduced_motion,
             camera_motion_enabled: wire.camera_motion_enabled,
             camera_motion_sensitivity: wire.camera_motion_sensitivity,
+            notification_audio: wire.notification_audio,
             entity_names: wire.entity_names,
             room_names: wire.room_names,
             room_icons: wire.room_icons,
@@ -231,6 +236,7 @@ impl Default for Settings {
             reduced_motion: false,
             camera_motion_enabled: true,
             camera_motion_sensitivity: DEFAULT_CAMERA_MOTION_SENSITIVITY,
+            notification_audio: AudioProfiles::default(),
             entity_names: BTreeMap::new(),
             room_names: BTreeMap::new(),
             room_icons: BTreeMap::new(),
@@ -379,6 +385,7 @@ impl Settings {
             && (1..=100).contains(&self.brightness)
             && self.idle_brightness <= 100
             && (1..=100).contains(&self.camera_motion_sensitivity)
+            && self.notification_audio.is_valid()
             && (MIN_UI_SCALE..=MAX_UI_SCALE).contains(&self.ui_scale)
             && (10..=86400).contains(&self.idle_timeout)
             && ["automatic", "light", "dark"].contains(&self.theme.as_str())
@@ -820,5 +827,42 @@ mod refusal_tests {
             words,
             ["malformed", "expired", "stale", "invalid", "storage"]
         );
+    }
+}
+
+#[cfg(test)]
+mod notification_audio_settings_tests {
+    use serde_json::json;
+
+    use super::Settings;
+    use crate::notifications::audio::{AudioMode, AudioProfiles};
+
+    #[test]
+    fn legacy_settings_default_notification_audio_but_reject_explicit_null() {
+        let defaults = Settings::default();
+        let mut stored = serde_json::to_value(&defaults).expect("serialize settings");
+        stored
+            .as_object_mut()
+            .expect("settings object")
+            .remove("notification_audio");
+
+        let restored: Settings = serde_json::from_value(stored.clone()).expect("legacy settings");
+        assert_eq!(restored, defaults);
+        assert_eq!(restored.notification_audio, AudioProfiles::default());
+
+        stored["notification_audio"] = json!(null);
+        assert!(serde_json::from_value::<Settings>(stored).is_err());
+    }
+
+    #[test]
+    fn settings_validation_checks_all_audio_profile_bounds() {
+        let mut settings = Settings::default();
+        assert!(settings.is_valid(&["portrait"]));
+
+        settings.notification_audio.alarm.mode = AudioMode::Once;
+        settings.notification_audio.alarm.sound = "custom:../invalid".into();
+        assert!(!settings.is_valid(&["portrait"]));
+        settings.notification_audio.alarm.sound = "alarm".into();
+        assert!(settings.is_valid(&["portrait"]));
     }
 }

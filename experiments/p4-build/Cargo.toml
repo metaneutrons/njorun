@@ -18,6 +18,7 @@ bindings_header = "components/njorun_d1001/bindings.h"
 bindings_module = "d1001"
 
 [dependencies]
+base64 = "=0.23.1"
 esp-idf-sys = { version = "=0.38.1", git = "https://github.com/esp-rs/esp-idf", rev = "64f829959cfe2771b1168d2790939fcc050372ab" }
 jpeg-decoder = { version = "=0.3.2", default-features = false }
 png = { version = "=0.18.1", default-features = false }
@@ -42,3 +43,9 @@ unsafe_code = "deny"
 # Remove it once the fix is present in the pinned Slint.
 [patch.crates-io]
 i-slint-compiler = { path = "vendor/i-slint-compiler" }
+
+# Keep the shared Slint UI and codecs within the 15 MiB OTA slots without
+# reducing runtime optimization or consuming the user asset partition.
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -1,4 +1,6 @@
 edition = "2024"
+# Shared firmware/simulator modules must keep one style across both crate editions.
+style_edition = "2024"
 max_width = 100
 use_field_init_shorthand = true
 use_try_shorthand = true

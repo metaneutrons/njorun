@@ -9,7 +9,7 @@
         {"orientations": ["portrait", "landscape", "portrait_flipped", "landscape_flipped"], "brightness": true, "live": ["wake", "backlight", "telemetry"]},
         {"orientations": ["landscape"], "brightness": false, "live": []},
         {"orientations": ["portrait"], "brightness": true, "live": ["wake"], "ota": {"board": "d1001"}},
-        {"orientations": ["portrait"], "brightness": true, "ota": {"board": "d1001", "hardware_revision": "1", "partition_layout": "d1001-32m-2xota14m-v1"}}
+        {"orientations": ["portrait"], "brightness": true, "ota": {"board": "d1001", "hardware_revision": "1", "partition_layout": "d1001-32m-2xota15"}}
       ],
       "invalid": [
         {},

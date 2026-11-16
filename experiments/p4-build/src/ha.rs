@@ -10,20 +10,21 @@ use std::marker::PhantomData;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
+use njorun_app_core::notifications::delivery::{NotificationDelivery, NotificationReceipt};
 use njorun_app_core::presentation::parse_utc_offset;
 use njorun_app_core::{
     AreaRegistryEntry, DeviceRegistryEntry, EntityDomain, EntityRegistryEntry, HaEntityState,
-    ServiceCall, MAX_ATTRIBUTE_COUNT, MAX_STATE_COUNT,
+    MAX_ATTRIBUTE_COUNT, MAX_STATE_COUNT, ServiceCall,
 };
 use serde::de::{DeserializeOwned, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use url::Url;
 
 use njorun_app_core::problems::ConnectionProblem;
 
 use crate::board;
-use crate::commissioning::{refresh_access_token, websocket_url, RestoreError};
+use crate::commissioning::{RestoreError, refresh_access_token, websocket_url};
 use crate::logging;
 use crate::management::{self, Handled};
 use crate::store::HomeAssistantSession;
@@ -112,6 +113,8 @@ pub(crate) enum Event {
     Settings(Box<AppliedSettings>),
     /// A live command (decision D6) to carry out; answer with `Command::LiveDone`.
     Live(njorun_app_core::live::Command),
+    /// A notification command to admit in the UI; answer with `Command::NotificationDone`.
+    Notification(NotificationDelivery),
 }
 
 pub(crate) enum Command {
@@ -121,6 +124,8 @@ pub(crate) enum Command {
     SettingsApplied(u64),
     /// The outcome of a live command.
     LiveDone { command_id: String, ok: bool },
+    /// Whether the UI admitted a Home Assistant notification.
+    NotificationDone(NotificationReceipt),
     /// What the display shows now, for the telemetry.
     Backlight(njorun_app_core::live::Backlight),
     /// Fetch one picture from a camera entity.
@@ -266,6 +271,7 @@ fn fail_commands_for(wait: Duration, commands: &Receiver<Command>, events: &Send
                 Command::SettingsApplied(_)
                 | Command::Resync
                 | Command::LiveDone { .. }
+                | Command::NotificationDone(_)
                 | Command::Backlight(_),
             ) => {}
             Err(RecvTimeoutError::Timeout) => {}
@@ -350,6 +356,12 @@ fn connect_and_serve(
             Ok(Command::LiveDone { command_id, ok }) => {
                 if let Some(link) = link.as_mut() {
                     link.command_done(&mut next_id, &command_id, ok);
+                }
+                continue;
+            }
+            Ok(Command::NotificationDone(receipt)) => {
+                if let Some(link) = link.as_mut() {
+                    link.notification_done(&mut next_id, &receipt);
                 }
                 continue;
             }
@@ -488,6 +500,12 @@ fn connect_and_serve(
                         }
                         Handled::Live(command) => {
                             if events.send(Event::Live(command)).is_err() {
+                                return Outcome::Stopped;
+                            }
+                            continue;
+                        }
+                        Handled::Notification(delivery) => {
+                            if events.send(Event::Notification(delivery)).is_err() {
                                 return Outcome::Stopped;
                             }
                             continue;
@@ -1459,12 +1477,12 @@ fn event_id(message: &[u8]) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::{
-        attach_script_fields, cap_dashboard_entities, decode_image, domain_rank, image_proxy_path,
-        parse_service_reply, service_reply_id, Attributes, CameraFrame, EntityRegistryEntry,
-        LeanState,
+        Attributes, CameraFrame, EntityRegistryEntry, LeanState, attach_script_fields,
+        cap_dashboard_entities, decode_image, domain_rank, image_proxy_path, parse_service_reply,
+        service_reply_id,
     };
     use njorun_app_core::{EntityDomain, HaEntityState, MAX_ENTITY_COUNT};
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::collections::{BTreeMap, HashMap, HashSet};
 
     fn registry(entity_id: String) -> EntityRegistryEntry {
@@ -1535,9 +1553,11 @@ mod tests {
         assert!(!selected.entity_ids.contains("sensor.reading_511"));
         assert_eq!(entities.len(), MAX_ENTITY_COUNT - 2);
         assert_eq!(selected.omitted, 3);
-        assert!(!states
-            .iter()
-            .any(|state| state.entity_id == "sensor.reading_511"));
+        assert!(
+            !states
+                .iter()
+                .any(|state| state.entity_id == "sensor.reading_511")
+        );
     }
 
     #[test]

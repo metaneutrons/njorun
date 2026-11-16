@@ -29,8 +29,10 @@ from .firmware_serve import GrantRegistry
 from .announce_view import NjorunAnnounceView
 from .firmware_view import NjorunFirmwareView
 from .runtime import NjorunRuntime, RuntimeError
+from .sounds import SoundsManager, register_preview_view
 from .updates import REFRESH_INTERVAL, FirmwareManager
 from .websocket import async_register_commands
+from .notify import async_register_actions as async_register_notification_actions
 
 PLATFORMS = (
     Platform.SELECT,
@@ -38,6 +40,7 @@ PLATFORMS = (
     Platform.NUMBER,
     Platform.BUTTON,
     Platform.LIGHT,
+    Platform.NOTIFY,
     Platform.SENSOR,
     Platform.UPDATE,
 )
@@ -48,8 +51,10 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     """Register versioned WebSocket commands once for this HA process."""
     hass.data.setdefault(DOMAIN, {"entries": {}})
     async_register_commands(hass)
+    await async_register_notification_actions(hass)
     hass.http.register_view(NjorunFirmwareView())
     hass.http.register_view(NjorunAnnounceView())
+    register_preview_view(hass)
     return True
 
 
@@ -57,6 +62,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Load durable settings and native entity platforms."""
     domain_data = hass.data.setdefault(DOMAIN, {"entries": {}})
     runtime = await NjorunRuntime.async_load(hass, entry)
+    sound_library = SoundsManager(runtime)
+    await sound_library.async_load()
+    runtime.sound_library = sound_library
     domain_data["entries"][entry.entry_id] = runtime
     entry.async_on_unload(runtime.async_unload)
     entry.async_on_unload(_offer_waiting_tablets(hass, runtime))

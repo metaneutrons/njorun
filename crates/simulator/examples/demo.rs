@@ -100,7 +100,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         result: Err("No camera connected to this local demo".into()),
                     });
                 }
-                RuntimeCommand::SettingsApplied(_) => {}
+                RuntimeCommand::SettingsApplied(_) | RuntimeCommand::NotificationResult(_) => {}
                 RuntimeCommand::MediaQuery {
                     entity_id,
                     generation,

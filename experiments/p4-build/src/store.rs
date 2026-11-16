@@ -2,12 +2,12 @@
 //! the tablet's management identity. Values live in plaintext NVS because flash encryption
 //! and secure boot are deliberately not enabled; see docs/device-persistence.md.
 
-use njorun_app_core::identity::{Stored, TabletIdentity, RANDOM_BYTES};
+use njorun_app_core::identity::{RANDOM_BYTES, Stored, TabletIdentity};
 use njorun_app_core::network::{IpConfig, Mode};
 use njorun_app_core::network_message::Pending as PendingNetworkResult;
 use njorun_app_core::ota::PendingInstall;
 use njorun_app_core::problems::{
-    valid_base_url, valid_client_id, valid_refresh_token, SetupProblem,
+    SetupProblem, valid_base_url, valid_client_id, valid_refresh_token,
 };
 use njorun_app_core::settings::AppliedSettings;
 

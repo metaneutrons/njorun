@@ -6,12 +6,13 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::ota::Ota;
-use crate::{RuntimeCommand, RuntimeEvent};
+use crate::{NotificationReceipt, RuntimeCommand, RuntimeEvent};
 use njorun_app_core::{
     ActionAcknowledgement, AppCore, ConnectionStatus, DetailAction, PrimaryTap,
     live::{
         Action, Backlight, CommandGate, ResetReason, Telemetry, TelemetryPacer, result_message,
     },
+    notifications::delivery::NotificationSession,
     settings::{AppliedSettings, Settings},
 };
 use njorun_ha_client::{
@@ -29,6 +30,7 @@ pub struct RuntimeOptions {
 /// power, so a wake command changes nothing visible and the backlight is only reported.
 struct Live {
     gate: CommandGate,
+    notification_session: NotificationSession,
     pacer: TelemetryPacer,
     backlight: Backlight,
     started: Instant,
@@ -42,6 +44,7 @@ impl Live {
         Self {
             ota: Ota::new(ha_url),
             gate: CommandGate::new(),
+            notification_session: NotificationSession::new(),
             pacer: TelemetryPacer::new(),
             backlight: Backlight::from_setting(settings.brightness),
             started: Instant::now(),
@@ -86,6 +89,45 @@ impl Live {
             Err(refusal) => refusal.result(),
         };
         if let Some(result) = result {
+            session.send(connection, &result)?;
+        }
+        Ok(())
+    }
+
+    /// Notification results are deferred until the bounded UI center admits the command.
+    fn notification(
+        &mut self,
+        message: &Value,
+        connection: &mut Connection,
+        session: &mut ManagementSession,
+        events: &SyncSender<RuntimeEvent>,
+    ) -> Result<(), ClientError> {
+        let now = unix_seconds()?;
+        match self
+            .notification_session
+            .accept(message, now, &session.live)
+        {
+            Ok(delivery) => emit(events, RuntimeEvent::Notification(delivery))?,
+            Err(refusal) => {
+                if let Some(result) = refusal.result() {
+                    session.send(connection, &result)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Ignore stale UI results from a previous connection/session.
+    fn notification_result(
+        &mut self,
+        receipt: &NotificationReceipt,
+        connection: &mut Connection,
+        session: &mut ManagementSession,
+    ) -> Result<(), ClientError> {
+        if let Some(result) = self
+            .notification_session
+            .take_result(receipt, unix_seconds()?)
+        {
             session.send(connection, &result)?;
         }
         Ok(())
@@ -179,6 +221,7 @@ pub fn run(
     events: &SyncSender<RuntimeEvent>,
 ) -> Result<(), ClientError> {
     let mut credentials: Credentials = storage::read_private(&options.credentials)?;
+    enable_notifications(&mut credentials);
     let mut files = StateFiles::new(&options.state_directory);
     let mut applied: AppliedSettings = if files.settings.exists() {
         storage::read(&files.settings)?
@@ -298,6 +341,11 @@ fn connected(
     loop {
         match commands.try_recv() {
             Ok(RuntimeCommand::Stop) | Err(TryRecvError::Disconnected) => return Ok(true),
+            Ok(RuntimeCommand::NotificationResult(receipt)) => {
+                if let Some(session) = management.as_mut() {
+                    live.notification_result(&receipt, &mut connection, session)?;
+                }
+            }
             Ok(RuntimeCommand::SettingsApplied(revision)) => {
                 if let (Some(config), Some(session)) = (&pending_config, management.as_mut())
                     && config["revision"].as_u64() == Some(revision)
@@ -360,7 +408,14 @@ fn connected(
             {
                 let message = session.decode(&event)?;
                 if message["type"] == "command" {
-                    live.command(&message, &mut connection, session)?;
+                    if matches!(
+                        message["name"].as_str(),
+                        Some("notify" | "dismiss_notification")
+                    ) {
+                        live.notification(&message, &mut connection, session, events)?;
+                    } else {
+                        live.command(&message, &mut connection, session)?;
+                    }
                 } else if message["type"] == "install" {
                     live.install(&message, &mut connection, session)?;
                 } else {
@@ -594,6 +649,31 @@ fn emit(events: &SyncSender<RuntimeEvent>, event: RuntimeEvent) -> Result<(), Cl
     events.send(event).map_err(|_| ClientError::Connection)
 }
 
+fn unix_seconds() -> Result<u64, ClientError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .map_err(|_| ClientError::Protocol)
+}
+
+// Only this adapter advertises notifications. The firmware's capabilities remain independent.
+fn enable_notifications(credentials: &mut Credentials) {
+    let capabilities = credentials.capabilities.get_or_insert_with(|| {
+        json!({
+            "orientations": ["portrait", "landscape"], "brightness": true,
+            "live": ["wake", "backlight", "telemetry"],
+        })
+    });
+    if let Some(object) = capabilities.as_object_mut() {
+        let live = object.entry("live").or_insert_with(|| json!([]));
+        if let Some(parts) = live.as_array_mut()
+            && !parts.iter().any(|part| part == "notifications")
+        {
+            parts.push(json!("notifications"));
+        }
+    }
+}
+
 fn discard_actions(commands: &Receiver<RuntimeCommand>) -> Result<bool, ClientError> {
     loop {
         match commands.try_recv() {
@@ -603,6 +683,7 @@ fn discard_actions(commands: &Receiver<RuntimeCommand>) -> Result<bool, ClientEr
                 | RuntimeCommand::Tap(_)
                 | RuntimeCommand::Action { .. }
                 | RuntimeCommand::MediaQuery { .. }
+                | RuntimeCommand::NotificationResult(_)
                 | RuntimeCommand::SettingsApplied(_),
             ) => {}
             Err(TryRecvError::Empty) => return Ok(false),
@@ -805,6 +886,7 @@ fn dispatch_command(
             pending_calls,
         ),
         RuntimeCommand::FetchImage { .. }
+        | RuntimeCommand::NotificationResult(_)
         | RuntimeCommand::SettingsApplied(_)
         | RuntimeCommand::Stop => Ok(()),
     }

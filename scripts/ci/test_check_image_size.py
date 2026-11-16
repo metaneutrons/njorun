@@ -36,7 +36,27 @@ class BudgetTests(unittest.TestCase):
 
     def test_repository_table_parses(self):
         budget, _ = check.slot_budget(check.ROOT / check.DEFAULT_TABLE)
-        self.assertEqual(budget, 0xE00000)
+        self.assertEqual(budget, 0xF00000)
+
+    def test_repository_layout_has_aligned_nonoverlapping_partitions_within_32_mib(self):
+        import csv
+        lines = [line for line in (check.ROOT / check.DEFAULT_TABLE).read_text().splitlines()
+                 if line.strip() and not line.lstrip().startswith("#")]
+        partitions = {}
+        previous_end = 0x9000
+        for row in csv.reader(lines):
+            name, kind, subtype, offset, size = [cell.strip() for cell in row[:5]]
+            offset, size = check.parse_number(offset), check.parse_number(size)
+            self.assertGreaterEqual(offset, previous_end, name)
+            self.assertEqual(offset % (0x10000 if kind == "app" else 0x1000), 0, name)
+            self.assertEqual(size % 0x1000, 0, name)
+            previous_end = offset + size
+            partitions[name] = (offset, size)
+        self.assertEqual(partitions["ota_0"], (0x20000, 15 * 1024 * 1024))
+        self.assertEqual(partitions["ota_1"][0], sum(partitions["ota_0"]))
+        self.assertEqual(partitions["reserve"][0], sum(partitions["ota_1"]))
+        self.assertEqual(previous_end, 32 * 1024 * 1024)
+        self.assertEqual(partitions["nvs"], (0x9000, 64 * 1024))
 
     def test_repository_table_uses_subtype_names_espflash_can_parse(self):
         # espflash save-image panics on a numeric subtype such as 0x40, which broke the

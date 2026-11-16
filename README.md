@@ -68,6 +68,18 @@ The bundled Inter typeface keeps simulator and firmware typography consistent.
 Control-card bodies open details; their explicit power buttons toggle devices.
 Scene cards run their action, while measurement cards open their details.
 
+The header names the active view and elides long titles. Low landscape layouts use a 60 px
+header so three paginated card rows fit at 960 × 600 without shrinking text or touch targets.
+Portrait keeps its existing header heights and navigation. The simulator and firmware share a
+[notification center](docs/notifications.md) shows local warnings and HA automation messages
+without moving cards; `njorun.notify` and `njorun.dismiss_notification` address capable panels.
+D1001 audio is configured per severity in HA, including repeat intervals and converted custom
+sounds. Its [asset partition](docs/assets.md) reports free bytes and remaining audio seconds.
+
+The D1001 32 MiB flash layout uses two 15 MiB OTA slots and a 1.875 MiB asset partition
+(`d1001-32m-2xota15`). Migration from the earlier 14 MiB layout requires a full USB/factory
+reflash; see [asset migration](docs/assets.md#migration-from-the-14-mib-slot-layout).
+
 For a visual review, render the dashboard with fixture data. The PNGs cover
 rooms, favorites, mixed views, details, feedback, cached offline states, empty
 favorites, binary sensors and a room with more tiles than one screen holds

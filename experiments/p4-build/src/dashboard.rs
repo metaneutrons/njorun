@@ -2,12 +2,12 @@
 //! `AppCore`, turns taps into service calls and renders rooms and tiles into Slint.
 
 use std::collections::HashMap;
-use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use njorun_app_core::presentation::{
-    self, detail_attributes, detail_value, detail_view, feedback_value, format_local_timestamp,
-    room_summary, spaced_code, state_value, IconKind, Slider,
+    self, IconKind, Slider, detail_attributes, detail_value, detail_view, feedback_value,
+    format_local_timestamp, room_summary, spaced_code, state_value,
 };
 use njorun_app_core::{
     ActionAcknowledgement, ActionFeedback, AppCore, ConnectionStatus, Dashboard, EntityDomain,
@@ -55,9 +55,11 @@ pub(crate) enum Change {
     Settings(Box<AppliedSettings>),
     /// A live command to carry out; report it with `live_done`.
     Live(njorun_app_core::live::Command),
+    Notification(njorun_app_core::notifications::delivery::NotificationDelivery),
 }
 
 pub(crate) enum UiAction {
+    Notification(crate::notifications::Action),
     SelectRoom(i32),
     Activate(String),
     Details(String),
@@ -171,6 +173,13 @@ impl Session {
     /// Tells the worker the outcome of a live command.
     pub(crate) fn live_done(&self, command_id: String, ok: bool) {
         let _ = self.commands.send(Command::LiveDone { command_id, ok });
+    }
+
+    pub(crate) fn notification_done(
+        &self,
+        receipt: njorun_app_core::notifications::delivery::NotificationReceipt,
+    ) {
+        let _ = self.commands.send(Command::NotificationDone(receipt));
     }
 
     /// Tells the worker what the display shows now.
@@ -298,6 +307,7 @@ impl Session {
                 Event::UtcOffset(offset) => self.utc_offset = Some(offset),
                 Event::Settings(applied) => changes.push(Change::Settings(applied)),
                 Event::Live(command) => changes.push(Change::Live(command)),
+                Event::Notification(delivery) => changes.push(Change::Notification(delivery)),
                 Event::Management(status) => {
                     self.management = Some(status);
                     changes.push(Change::Updated);
@@ -769,7 +779,9 @@ fn detail_item(
         state
             .last_changed
             .as_deref()
-            .map_or((state.last_updated.as_deref(), false), |value| (Some(value), true))
+            .map_or((state.last_updated.as_deref(), false), |value| {
+                (Some(value), true)
+            })
     });
     let update_time = timestamp
         .map(|value| match utc_offset {

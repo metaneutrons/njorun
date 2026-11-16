@@ -36,7 +36,8 @@
           "delete_profile": "Delete a profile no tablet uses",
           "remote_logging": "Send the tablets' log to Grafana Loki, or switch that off",
           "network_profile": "Set the Wi-Fi a profile gives its tablets",
-          "network_tablet": "Set the Wi-Fi and the IP addresses of one tablet"
+          "network_tablet": "Set the Wi-Fi and the IP addresses of one tablet",
+          "notification_sounds": "Manage notification sounds"
         }
       },
       "add_profile": {
@@ -63,7 +64,27 @@
           "favorites": "Favorite entities, in display order",
           "room_order": "Rooms, in display order",
           "entity_order_items": "Entities, in room display order",
-          "excluded_entities": "Entities to hide"
+          "excluded_entities": "Entities to hide",
+          "notification_audio_info_mode": "Info notification mode",
+          "notification_audio_info_sound": "Info notification sound",
+          "notification_audio_info_volume": "Info notification volume",
+          "notification_audio_info_interval_s": "Info notification repeat interval (s)",
+          "notification_audio_success_mode": "Success notification mode",
+          "notification_audio_success_sound": "Success notification sound",
+          "notification_audio_success_volume": "Success notification volume",
+          "notification_audio_success_interval_s": "Success notification repeat interval (s)",
+          "notification_audio_warning_mode": "Warning notification mode",
+          "notification_audio_warning_sound": "Warning notification sound",
+          "notification_audio_warning_volume": "Warning notification volume",
+          "notification_audio_warning_interval_s": "Warning notification repeat interval (s)",
+          "notification_audio_error_mode": "Error notification mode",
+          "notification_audio_error_sound": "Error notification sound",
+          "notification_audio_error_volume": "Error notification volume",
+          "notification_audio_error_interval_s": "Error notification repeat interval (s)",
+          "notification_audio_alarm_mode": "Alarm notification mode",
+          "notification_audio_alarm_sound": "Alarm notification sound",
+          "notification_audio_alarm_volume": "Alarm notification volume",
+          "notification_audio_alarm_interval_s": "Alarm notification repeat interval (s)"
         }
       },
       "edit_profile": {
@@ -95,7 +116,27 @@
           "favorites": "Favorite entities, in display order",
           "room_order": "Rooms, in display order",
           "entity_order_items": "Entities, in room display order",
-          "excluded_entities": "Entities to hide"
+          "excluded_entities": "Entities to hide",
+          "notification_audio_info_mode": "Info notification mode",
+          "notification_audio_info_sound": "Info notification sound",
+          "notification_audio_info_volume": "Info notification volume",
+          "notification_audio_info_interval_s": "Info notification repeat interval (s)",
+          "notification_audio_success_mode": "Success notification mode",
+          "notification_audio_success_sound": "Success notification sound",
+          "notification_audio_success_volume": "Success notification volume",
+          "notification_audio_success_interval_s": "Success notification repeat interval (s)",
+          "notification_audio_warning_mode": "Warning notification mode",
+          "notification_audio_warning_sound": "Warning notification sound",
+          "notification_audio_warning_volume": "Warning notification volume",
+          "notification_audio_warning_interval_s": "Warning notification repeat interval (s)",
+          "notification_audio_error_mode": "Error notification mode",
+          "notification_audio_error_sound": "Error notification sound",
+          "notification_audio_error_volume": "Error notification volume",
+          "notification_audio_error_interval_s": "Error notification repeat interval (s)",
+          "notification_audio_alarm_mode": "Alarm notification mode",
+          "notification_audio_alarm_sound": "Alarm notification sound",
+          "notification_audio_alarm_volume": "Alarm notification volume",
+          "notification_audio_alarm_interval_s": "Alarm notification repeat interval (s)"
         }
       },
       "edit_entity_names": {
@@ -187,6 +228,48 @@
           "ethernet_gateway": "Ethernet router",
           "ethernet_dns": "Ethernet DNS servers"
         }
+      },
+      "notification_sounds": {
+        "title": "Notification sounds",
+        "description": "Sounds are stored in Home Assistant and transferred to a capable tablet at its next connection or before use.",
+        "menu_options": {
+          "upload_notification_sound": "Upload a sound",
+          "manage_notification_sound": "Manage an uploaded sound"
+        }
+      },
+      "upload_notification_sound": {
+        "title": "Upload notification sound",
+        "description": "Upload a file up to 10 MiB. Home Assistant converts it automatically; each sound may be at most 30 seconds long. Device capacity is checked before transfer.",
+        "data": {
+          "file_id": "Audio file",
+          "name": "Display name"
+        }
+      },
+      "manage_notification_sound": {
+        "title": "Choose an uploaded sound",
+        "data": {
+          "sound_id": "Sound"
+        }
+      },
+      "notification_sound": {
+        "title": "{sound_name}",
+        "description": "Preview: [Listen]({preview_url}).",
+        "data": {
+          "action": "Action"
+        }
+      },
+      "rename_notification_sound": {
+        "title": "Rename notification sound",
+        "data": {
+          "name": "Display name"
+        }
+      },
+      "delete_notification_sound": {
+        "title": "Delete notification sound",
+        "description": "Permanently delete “{sound_name}”. A sound used by a profile cannot be deleted.",
+        "data": {
+          "confirm": "Confirm deletion"
+        }
       }
     },
     "error": {
@@ -199,13 +282,17 @@
       "invalid_prefix": "The prefix length must be 1 to 30.",
       "invalid_gateway": "The router must be another host address in the same subnet.",
       "invalid_dns": "Enter at most two DNS servers, each a unicast address.",
-      "static_incomplete": "A static setup needs an address, a prefix length and a router."
+      "static_incomplete": "A static setup needs an address, a prefix length and a router.",
+      "invalid_notification_sound": "The sound is invalid or could not be processed.",
+      "notification_sound_in_use": "The sound is still selected by a profile."
     },
     "abort": {
       "no_profiles": "Create a profile first.",
       "unknown": "The selected operation is unavailable.",
       "no_network_tablets": "No tablet reports network interfaces yet.",
-      "no_areas": "Create a Home Assistant area first."
+      "no_areas": "Create a Home Assistant area first.",
+      "no_custom_sounds": "There are no uploaded sounds.",
+      "sound_delete_cancelled": "Deletion cancelled."
     }
   },
   "entity": {
@@ -293,6 +380,96 @@
       },
       "profile": {
         "name": "Profile"
+      },
+      "notification_audio_info_mode": {
+        "name": "Notification · Info · Mode",
+        "state": {
+          "mute": "Muted",
+          "once": "Once",
+          "interval_until_read": "Repeat until read"
+        }
+      },
+      "notification_audio_info_sound": {
+        "name": "Notification · Info · Sound",
+        "state": {
+          "chime": "Chime",
+          "success": "Success",
+          "warning": "Warning",
+          "error": "Error",
+          "alarm": "Alarm"
+        }
+      },
+      "notification_audio_success_mode": {
+        "name": "Notification · Success · Mode",
+        "state": {
+          "mute": "Muted",
+          "once": "Once",
+          "interval_until_read": "Repeat until read"
+        }
+      },
+      "notification_audio_success_sound": {
+        "name": "Notification · Success · Sound",
+        "state": {
+          "chime": "Chime",
+          "success": "Success",
+          "warning": "Warning",
+          "error": "Error",
+          "alarm": "Alarm"
+        }
+      },
+      "notification_audio_warning_mode": {
+        "name": "Notification · Warning · Mode",
+        "state": {
+          "mute": "Muted",
+          "once": "Once",
+          "interval_until_read": "Repeat until read"
+        }
+      },
+      "notification_audio_warning_sound": {
+        "name": "Notification · Warning · Sound",
+        "state": {
+          "chime": "Chime",
+          "success": "Success",
+          "warning": "Warning",
+          "error": "Error",
+          "alarm": "Alarm"
+        }
+      },
+      "notification_audio_error_mode": {
+        "name": "Notification · Error · Mode",
+        "state": {
+          "mute": "Muted",
+          "once": "Once",
+          "interval_until_read": "Repeat until read"
+        }
+      },
+      "notification_audio_error_sound": {
+        "name": "Notification · Error · Sound",
+        "state": {
+          "chime": "Chime",
+          "success": "Success",
+          "warning": "Warning",
+          "error": "Error",
+          "alarm": "Alarm"
+        }
+      },
+      "notification_audio_alarm_mode": {
+        "name": "Notification · Alarm · Mode",
+        "state": {
+          "mute": "Muted",
+          "once": "Once",
+          "interval_until_read": "Repeat until read"
+        }
+      },
+      "notification_audio_alarm_sound": {
+        "name": "Notification · Alarm · Sound",
+        "state": {
+          "chime": "Chime",
+          "success": "Success",
+          "warning": "Warning",
+          "error": "Error",
+          "alarm": "Alarm"
+        }
       }
     },
     "switch": {
@@ -321,6 +498,36 @@
       },
       "camera_motion_sensitivity": {
         "name": "Camera · Motion sensitivity"
+      },
+      "notification_audio_info_volume": {
+        "name": "Notification · Info · Volume"
+      },
+      "notification_audio_info_interval_s": {
+        "name": "Notification · Info · Interval (s)"
+      },
+      "notification_audio_success_volume": {
+        "name": "Notification · Success · Volume"
+      },
+      "notification_audio_success_interval_s": {
+        "name": "Notification · Success · Interval (s)"
+      },
+      "notification_audio_warning_volume": {
+        "name": "Notification · Warning · Volume"
+      },
+      "notification_audio_warning_interval_s": {
+        "name": "Notification · Warning · Interval (s)"
+      },
+      "notification_audio_error_volume": {
+        "name": "Notification · Error · Volume"
+      },
+      "notification_audio_error_interval_s": {
+        "name": "Notification · Error · Interval (s)"
+      },
+      "notification_audio_alarm_volume": {
+        "name": "Notification · Alarm · Volume"
+      },
+      "notification_audio_alarm_interval_s": {
+        "name": "Notification · Alarm · Interval (s)"
       }
     },
     "button": {
@@ -336,6 +543,11 @@
         "name": "Backlight"
       }
     },
+    "notify": {
+      "notifications": {
+        "name": "Notifications"
+      }
+    },
     "sensor": {
       "firmware_version": {
         "name": "Firmware version"
@@ -348,6 +560,15 @@
       },
       "free_heap": {
         "name": "Free memory"
+      },
+      "asset_free_bytes": {
+        "name": "Asset storage free"
+      },
+      "asset_used_bytes": {
+        "name": "Asset storage used"
+      },
+      "audio_free_seconds": {
+        "name": "Sound upload time available"
       },
       "reset_reason": {
         "name": "Last reset reason",
@@ -422,6 +643,42 @@
     }
   },
   "services": {
+    "notify": {
+      "name": "Send tablet notification",
+      "description": "Sends a keyed notification to the selected tablet. The standard notify.send_message action sends an info notification for 60 seconds. Error and alarm notifications must have timeout 0; those remain until dismissed or the tablet restarts. Regular notifications do not wake the display or play a sound; alarm notifications wake the display.",
+      "fields": {
+        "id": {
+          "name": "Notification ID",
+          "description": "Stable key used to replace this notification and dismiss it later. Use 1 to 64 ASCII letters, digits, underscores, periods, colons or hyphens."
+        },
+        "title": {
+          "name": "Title",
+          "description": "Non-empty title, up to 128 UTF-8 bytes, without control characters."
+        },
+        "message": {
+          "name": "Message",
+          "description": "Non-empty message, up to 1024 UTF-8 bytes. Line breaks are allowed."
+        },
+        "severity": {
+          "name": "Severity",
+          "description": "Notification style. Error and alarm notifications require timeout 0."
+        },
+        "timeout_s": {
+          "name": "Timeout (seconds)",
+          "description": "0 keeps the notification until it is dismissed or the tablet restarts; otherwise choose 1 to 86400 seconds."
+        }
+      }
+    },
+    "dismiss_notification": {
+      "name": "Dismiss tablet notification",
+      "description": "Removes the notification with this ID from the selected tablet. Marking an alarm as read on the tablet does not call this action or clear an alarm state.",
+      "fields": {
+        "id": {
+          "name": "Notification ID",
+          "description": "The ID used when the notification was sent."
+        }
+      }
+    },
     "install_firmware": {
       "name": "Install firmware",
       "description": "Installs a firmware release on a tablet. Without a version the newest release of the tablet's update channel is installed. A release older than the running one is installed only with the downgrade flag.",
@@ -438,6 +695,15 @@
     }
   },
   "selector": {
+    "notification_severity": {
+      "options": {
+        "info": "Info",
+        "success": "Success",
+        "warning": "Warning",
+        "error": "Error",
+        "alarm": "Alarm"
+      }
+    },
     "network_mode": {
       "options": {
         "dhcp": "DHCP",

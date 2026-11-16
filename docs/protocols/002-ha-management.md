@@ -255,6 +255,50 @@ an override or a revision, and the configuration state is not acknowledged by it
 After a restart and after the tablet applies any configuration, the display
 returns to the `brightness` setting and the next telemetry reports it.
 
+## Panel notifications
+
+The optional live part `notifications` enables `notify` and `dismiss_notification` commands.
+They use the same authenticated `command` envelope, ten-second delivery expiry, duplicate
+checks and `command_result` response as the other live commands. No notification is queued
+while a tablet is offline or replayed after reconnect. The simulator advertises this part;
+physical firmware must implement its UI adapter before advertising it. Older integrations
+do not recognize the new capability vocabulary and must be upgraded with the simulator.
+
+`notify` has the exact value shape:
+
+```json
+{"id":"water.utility","title":"Water detected","message":"Check the washing machine.","severity":"alarm","timeout_s":0}
+```
+
+IDs are 1–64 ASCII letters/digits or `_.:-`, scoped to Home Assistant separately from local
+system notices. Titles are nonblank, at most 128 UTF-8 bytes, without control characters.
+Messages are nonblank, at most 1024 UTF-8 bytes; line feeds are the only allowed controls.
+Severity is `info`, `success`, `warning`, `error` or `alarm`. Timeout is an integer from
+0 to 86400 seconds, measured from admission on the panel; zero persists until removal or
+process restart. `error` and `alarm` require zero. A new value for the same ID replaces its
+content and reopens it; an identical repeat preserves both lifetime and read state.
+`dismiss_notification` takes exactly `{"id":"water.utility"}` and removes that HA notice;
+removing an unknown ID succeeds without changing anything.
+
+The shared center retains at most 16 notices, including at most 12 from HA, reserving space
+for local failures. Capacity exhaustion returns `command_result` with `ok: false` and
+`reason: "failed"`. No alarm is silently evicted. The simulator responds with success only
+after its UI center admits the operation; this is not a human read receipt. The headless
+simulator admits to the same bounded model and reports the event on standard output.
+
+Local connection and selection warnings use the same center, resolving when their condition
+clears. The overlay never alters the card layout. Reading a notice hides its announcement
+but retains it in the scrollable center until expiry/removal. Reading an alarm never calls
+an HA disarm/reset service. A newly admitted or changed alarm wakes the simulator display;
+no sound, critical-alert guarantee or automatic HA alarm-state subscription is implied.
+
+HA exposes one `notify` entity per capable tablet. Standard `notify.send_message` creates an
+info notice with a generated ID and a 60-second lifetime. The entity actions `njorun.notify`
+and `njorun.dismiss_notification` expose the full keyed contract with HA's normal entity
+control permissions and entity/device/area targeting. The target remains actionable while
+offline so callers receive the explicit connection error. Capability withdrawal removes
+the entity. Examples and local qualification are in [panel notifications](../notifications.md).
+
 ## Firmware install
 
 Decision D7 of [plan 003](../plans/003-d1001-ha-management.md). HA has already
@@ -630,3 +674,16 @@ reconnects with retained static pins and HA credentials. A new session after
 revocation still requires an active binding; closing is not permission to enroll.
 An authentication/replay failure also makes the client session terminal. No
 home-control action is replayed during this recovery.
+
+
+## Notification audio and assets
+
+`notification_audio` settings map `info`, `success`, `warning`, `error` and `alarm` to
+`{mode, sound, volume, interval_s}`. Modes are `mute`, `once`, `interval_until_read`; volume is
+0–100 and interval 1–86400 seconds. Sound IDs select embedded tones or `custom:<asset-id>`.
+Defaults are muted, and legacy peers without `notification_audio` capability receive settings
+without this extension. Notification payloads remain independent of audio configuration.
+
+Mounted storage offers live part `sounds`, strict chunked transfer commands and session-bound
+`asset_status` frames. The [asset specification](../assets.md) defines the catalog, limits,
+commit semantics, storage telemetry and future non-audio asset extension.

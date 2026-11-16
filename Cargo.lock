@@ -2983,14 +2983,17 @@ dependencies = [
 name = "njorun-simulator"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "chrono",
  "i-slint-backend-testing",
+ "log",
  "njorun-app-core",
  "njorun-ha-client",
  "png",
  "qrcode",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "slint",
  "slint-build",
 ]

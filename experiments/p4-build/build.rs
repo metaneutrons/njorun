@@ -7,4 +7,5 @@ fn main() {
     println!("cargo:rerun-if-env-changed=NJORUN_VERSION");
     println!("cargo:rerun-if-changed=../../crates/simulator/ui/main.slint");
     println!("cargo:rerun-if-changed=../../crates/simulator/ui/virtual_keyboard.slint");
+    println!("cargo:rerun-if-changed=../../crates/simulator/ui/notifications.slint");
 }

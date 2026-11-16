@@ -105,6 +105,11 @@ def create_entities(runtime: NjorunRuntime, tablet_id: str) -> list[SensorEntity
         )
     if "network" in capabilities:
         entities.append(NjorunNetworkSensor(runtime, tablet_id))
+    if capabilities.get("asset_storage") is True:
+        entities.extend(
+            NjorunAssetStorageSensor(runtime, tablet_id, key)
+            for key in ("asset_free_bytes", "asset_used_bytes", "audio_free_seconds")
+        )
     return entities
 
 
@@ -165,3 +170,46 @@ class NjorunNetworkSensor(NjorunTabletEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return describe_network(self.runtime.network_status(self.tablet_id))[1]
+
+
+class NjorunAssetStorageSensor(NjorunTabletEntity, SensorEntity):
+    """Storage capacity and remaining sound time from the current authenticated session."""
+
+    _FIELDS = {
+        "asset_free_bytes": ("free_bytes", False),
+        "asset_used_bytes": ("used_bytes", False),
+        "audio_free_seconds": ("upload_free_bytes", True),
+    }
+
+    def __init__(self, runtime: NjorunRuntime, tablet_id: str, key: str) -> None:
+        self.runtime = runtime
+        self.tablet_id = tablet_id
+        self._key = key
+        self._field, self._audio_seconds = self._FIELDS[key]
+        self._attr_unique_id = f"{tablet_id}_{key}"
+        self._attr_translation_key = key
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        self._attr_state_class = SensorStateClass.MEASUREMENT
+        if self._audio_seconds:
+            self._attr_device_class = SensorDeviceClass.DURATION
+            self._attr_native_unit_of_measurement = UnitOfTime.SECONDS
+        else:
+            self._attr_device_class = SensorDeviceClass.DATA_SIZE
+            self._attr_native_unit_of_measurement = UnitOfInformation.BYTES
+
+    def supported_by(self, capabilities: dict[str, Any]) -> bool:
+        return capabilities.get("asset_storage") is True
+
+    @property
+    def available(self) -> bool:
+        return self.runtime.asset_status(self.tablet_id) is not None
+
+    @property
+    def native_value(self) -> int | None:
+        status = self.runtime.asset_status(self.tablet_id)
+        if status is None:
+            return None
+        value = status[self._field]
+        if self._audio_seconds:
+            return value // status["pcm_bytes_per_second"]
+        return value

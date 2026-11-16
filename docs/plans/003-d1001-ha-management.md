@@ -137,6 +137,11 @@ blueprint's decision log once accepted.
   update, and a board with 16 MiB or less gets its own table. The firmware reads the
   partition table at runtime and reports OTA with rollback only when two OTA slots
   exist; other boards update through the installer page.
+  *Slot layout revised 2026-11-16:* two 15 MiB slots under layout ID
+  `d1001-32m-2xota15`, retaining the 64 KiB NVS and leaving a 1.875 MiB asset pool.
+  This supersedes the 14 MiB decision above and requires a full USB/factory migration;
+  both OTA selection metadata and moved asset storage must be reinitialized. Smaller-flash
+  recovery designs are tracked separately in [#132](https://github.com/metaneutrons/njorun/issues/132).
   *Install details (decided 2026-11-11):* the tablet fetches manifest and signature
   from the HA endpoint with the same single-use token, verifies the signature against
   its built-in keys and compares the digest with the one in the install command. A

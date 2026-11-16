@@ -11,6 +11,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 import json
+import re
 import unicodedata
 from typing import Any
 
@@ -44,6 +45,21 @@ DEFAULTS = {
     "entity_names": {},
     "room_names": {},
     "room_icons": {},
+    "notification_audio": {
+        severity: {
+            "mode": "mute",
+            "sound": {
+                "info": "chime",
+                "success": "success",
+                "warning": "warning",
+                "error": "error",
+                "alarm": "alarm",
+            }[severity],
+            "volume": 50,
+            "interval_s": 30,
+        }
+        for severity in ("info", "success", "warning", "error", "alarm")
+    },
 }
 CHOICES = {
     "orientation": ("portrait", "landscape", "portrait_flipped", "landscape_flipped"),
@@ -85,7 +101,15 @@ _ADDITIVE_DEFAULTS = (
     "entity_names",
     "room_names",
     "room_icons",
+    "notification_audio",
 )
+
+NOTIFICATION_AUDIO_SEVERITIES = ("info", "success", "warning", "error", "alarm")
+NOTIFICATION_AUDIO_MODES = ("mute", "once", "interval_until_read")
+NOTIFICATION_AUDIO_SOUNDS = ("chime", "success", "warning", "error", "alarm")
+NOTIFICATION_AUDIO_FIELDS = ("mode", "sound", "volume", "interval_s")
+NOTIFICATION_AUDIO_RANGES = {"volume": (0, 100), "interval_s": (1, 86400)}
+_CUSTOM_SOUND_ID = re.compile(r"custom:[A-Za-z0-9_-]{1,48}\Z")
 
 
 class ConfigurationError(ValueError):
@@ -141,7 +165,48 @@ def validate_log_sink(value: Any) -> str:
     return text
 
 
-def options_menu(profiles: int, network_tablets: int = 0) -> list[str]:
+def validate_notification_audio(value: Any, *, partial: bool = False) -> dict[str, Any]:
+    """Validate shared notification playback profiles or a sparse tablet override."""
+    if not isinstance(value, dict):
+        raise ConfigurationError("Invalid notification audio profile")
+    if set(value) - set(NOTIFICATION_AUDIO_SEVERITIES):
+        raise ConfigurationError("Unknown notification severity")
+    if not partial and set(value) != set(NOTIFICATION_AUDIO_SEVERITIES):
+        raise ConfigurationError("Incomplete notification audio profile")
+    for severity, profile in value.items():
+        if not isinstance(profile, dict) or set(profile) - set(NOTIFICATION_AUDIO_FIELDS):
+            raise ConfigurationError("Invalid notification audio fields")
+        if not partial and set(profile) != set(NOTIFICATION_AUDIO_FIELDS):
+            raise ConfigurationError("Incomplete notification audio fields")
+        if "mode" in profile and profile["mode"] not in NOTIFICATION_AUDIO_MODES:
+            raise ConfigurationError(f"Unsupported notification mode for {severity}")
+        if "sound" in profile and not valid_notification_sound(profile["sound"]):
+            raise ConfigurationError(f"Unsupported notification sound for {severity}")
+        for field, (low, high) in NOTIFICATION_AUDIO_RANGES.items():
+            if field in profile and (
+                type(profile[field]) is not int or not low <= profile[field] <= high
+            ):
+                raise ConfigurationError(f"Invalid notification {field} for {severity}")
+    return deepcopy(value)
+
+
+def valid_notification_sound(value: Any) -> bool:
+    """Whether a built-in or syntactically valid custom sound ID is usable."""
+    return isinstance(value, str) and (
+        value in NOTIFICATION_AUDIO_SOUNDS or _CUSTOM_SOUND_ID.fullmatch(value) is not None
+    )
+
+
+def _merge_notification_audio(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    merged = deepcopy(base)
+    for severity, profile in patch.items():
+        merged[severity].update(profile)
+    return merged
+
+
+def options_menu(
+    profiles: int, network_tablets: int = 0, sounds_available: bool = False
+) -> list[str]:
     """Options-flow menu entries that apply now; a step that could only abort is not offered.
 
     The options manage shared profiles and installation-wide settings. Tablets are approved on
@@ -155,6 +220,8 @@ def options_menu(profiles: int, network_tablets: int = 0) -> list[str]:
         entries.append("delete_profile")
     if network_tablets:
         entries.extend(["network_profile", "network_tablet"])
+    if sounds_available:
+        entries.append("notification_sounds")
     entries.append("remote_logging")
     return entries
 
@@ -167,6 +234,8 @@ def validate_settings(settings: Any, *, partial: bool = False) -> dict[str, Any]
     for key, value in settings.items():
         if key in CHOICES and value not in CHOICES[key]:
             raise ConfigurationError(f"Unsupported {key}")
+        if key == "notification_audio":
+            validate_notification_audio(value, partial=partial)
         if key in BOOLEAN_KEYS and type(value) is not bool:
             raise ConfigurationError(f"Invalid {key}")
         if key in RANGES:
@@ -231,19 +300,30 @@ def migrate_settings(settings: Any, *, complete: bool = False) -> Any:
     return migrated
 
 
-LIVE_PARTS = ("wake", "backlight", "telemetry")
+LIVE_PARTS = ("wake", "backlight", "telemetry", "notifications", "sounds")
 NETWORK_INTERFACES = ("wifi", "ethernet")
 
 
 def validate_capabilities(value: Any) -> dict[str, Any]:
     base = {"orientations", "brightness"}
-    # `live` lists the live parts of decision D6, `ota` carries the board of decision D7 and
-    # `network` the interfaces for the network messages of plan 006; tablets approved before
-    # them have none.
+    # `live` lists the live parts of decision D6, `ota` carries the board of decision D7,
+    # `network` the interfaces for plan 006, and top-level flags expose hardware features;
+    # tablets approved before them have none.
     if (
         not isinstance(value, dict)
         or not base <= set(value)
-        or set(value) - (base | {"live", "ota", "network", "camera_motion"})
+        or set(value)
+        - (
+            base
+            | {
+                "live",
+                "ota",
+                "network",
+                "camera_motion",
+                "notification_audio",
+                "asset_storage",
+            }
+        )
     ):
         raise ConfigurationError("Unsupported capability schema")
     orientations = selection(value["orientations"])
@@ -253,6 +333,10 @@ def validate_capabilities(value: Any) -> dict[str, Any]:
         raise ConfigurationError("Invalid brightness capability")
     if "camera_motion" in value and type(value["camera_motion"]) is not bool:
         raise ConfigurationError("Invalid camera motion capability")
+    if "notification_audio" in value and type(value["notification_audio"]) is not bool:
+        raise ConfigurationError("Invalid notification audio capability")
+    if "asset_storage" in value and type(value["asset_storage"]) is not bool:
+        raise ConfigurationError("Invalid asset storage capability")
     if "live" in value:
         live = selection(value["live"])
         if any(item not in LIVE_PARTS for item in live):
@@ -324,7 +408,12 @@ class Configuration:
     def _effective(self, tablet: dict[str, Any], profile: dict[str, Any] | None = None) -> dict[str, Any]:
         if profile is None:
             profile = self._profile(tablet["profile_id"])
-        settings = profile["settings"] | tablet["overrides"]
+        settings = deepcopy(profile["settings"])
+        for key, value in tablet["overrides"].items():
+            if key == "notification_audio":
+                settings[key] = _merge_notification_audio(settings[key], value)
+            else:
+                settings[key] = deepcopy(value)
         validate_settings(settings)
         validate_effective(settings, tablet["capabilities"])
         return deepcopy(settings)
@@ -340,14 +429,26 @@ class Configuration:
         name(label)
         if profile_id in self.profiles or len(self.profiles) >= MAX_PROFILES:
             raise ConfigurationError("Profile already exists or profile limit reached")
-        complete = validate_settings(deepcopy(DEFAULTS) | validate_settings(settings, partial=True))
+        patch = validate_settings(settings, partial=True)
+        complete_settings = deepcopy(DEFAULTS)
+        if "notification_audio" in patch:
+            complete_settings["notification_audio"] = _merge_notification_audio(
+                complete_settings["notification_audio"], patch.pop("notification_audio")
+            )
+        complete_settings.update(patch)
+        complete = validate_settings(complete_settings)
         self.profiles[profile_id] = {"name": label, "settings": complete}
         self._commit([])
 
     def edit_profile(self, profile_id: str, patch: dict[str, Any], expected: int) -> None:
         self._expect(expected)
         profile = deepcopy(self._profile(profile_id))
-        profile["settings"].update(validate_settings(patch, partial=True))
+        patch = validate_settings(patch, partial=True)
+        if "notification_audio" in patch:
+            profile["settings"]["notification_audio"] = _merge_notification_audio(
+                profile["settings"]["notification_audio"], patch.pop("notification_audio")
+            )
+        profile["settings"].update(patch)
         affected = [key for key, value in self.tablets.items() if value["profile_id"] == profile_id]
         for tablet_id in affected:
             self._effective(self.tablets[tablet_id], profile)

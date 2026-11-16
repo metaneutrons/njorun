@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use njorun_app_core::link::endpoint;
 use njorun_app_core::network::{EthernetConfig, Interface, Mode, NetworkConfig, WifiConfig};
 use njorun_app_core::network_message::{
-    plan, InterfaceState, Outcome, Pending, Plan, Request, State,
+    InterfaceState, Outcome, Pending, Plan, Request, State, plan,
 };
 use njorun_app_core::trial::{Proof, Reason, Step, Stored, Trial};
 

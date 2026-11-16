@@ -28,6 +28,7 @@ pub mod logging;
 pub mod media;
 pub mod network;
 pub mod network_message;
+pub mod notifications;
 pub mod orientation;
 pub mod ota;
 pub mod presentation;

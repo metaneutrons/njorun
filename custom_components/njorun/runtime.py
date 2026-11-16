@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from copy import deepcopy
 import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import json
 import logging
 import math
+import re
 import secrets
 import time
 from typing import Any
@@ -62,17 +64,21 @@ from .live import (
     parse_command_result,
     parse_telemetry,
     valid_backlight,
+    valid_dismiss_notification,
+    valid_notification,
 )
 from .network import NetworkError, build_network_message, parse_network_result
 from .network_store import UNSET, NetworkSettings
 from .model import (
     CHOICES,
+    DEFAULTS,
     LIVE_PARTS,
     Configuration,
     ConfigurationError,
     identifier,
     migrate_settings,
     name as display_name,
+    validate_notification_audio,
     validate_capabilities,
     validate_effective,
     validate_settings,
@@ -80,6 +86,11 @@ from .model import (
 
 _MAX_STORED_BYTES = 65536
 _MAX_FRAME_BYTES = MAX_PLAINTEXT_BYTES + 16
+_MAX_ASSET_STORAGE_BYTES = 4 * 1024 * 1024
+_MAX_ASSET_SOUND_BYTES = 960_000
+_ASSET_PCM_BYTES_PER_SECOND = 32_000
+_MAX_ASSET_SOUNDS = 32
+_ASSET_ID = re.compile(r"[A-Za-z0-9_-]{1,48}\Z")
 _B64_KEY_LEN = 44
 _LOGGER = logging.getLogger(__name__)
 
@@ -126,6 +137,8 @@ class Session:
         default_factory=dict
     )
     telemetry: dict[str, Any] | None = None
+    # Freshness is session-scoped; a reconnect must report status again.
+    asset_status: dict[str, Any] | None = None
     # Install protocol (decision D7): negotiated on subscribe, and the install waiting for its
     # `install_result` (only one per session).
     ota: bool = False
@@ -175,6 +188,9 @@ class NjorunRuntime:
         self.installs: dict[str, InstallRecord] = {}
         # The firmware manager (decision D7), set by the integration's setup.
         self.firmware: Any = None
+        # The optional custom sound library is initialized by async_setup_entry.
+        self.sound_library: Any = None
+        self._asset_tasks: set[asyncio.Task] = set()
         self.completed_operations: set[str] = set()
         # Tablets asking to be paired, by tablet ID; memory only, the tablet re-announces.
         self.announcements: dict[str, dict[str, Any]] = {}
@@ -319,6 +335,7 @@ class NjorunRuntime:
         from . import button as button_platform
         from . import light as light_platform
         from . import number as number_platform
+        from . import notify as notify_platform
         from . import select as select_platform
         from . import sensor as sensor_platform
         from . import switch as switch_platform
@@ -334,6 +351,8 @@ class NjorunRuntime:
             entities = button_platform.create_entities(self, tablet_id)
         elif platform == "light":
             entities = light_platform.create_entities(self, tablet_id)
+        elif platform == "notify":
+            entities = notify_platform.create_entities(self, tablet_id)
         elif platform == "sensor":
             entities = sensor_platform.create_entities(self, tablet_id)
         elif platform == "update":
@@ -1005,6 +1024,22 @@ class NjorunRuntime:
         except Exception as err:
             self._close_session(session_id)
             raise RuntimeError("Encrypted tablet acknowledgement failed") from err
+        if isinstance(payload, dict) and payload.get("type") == "asset_status":
+            if (
+                self.configuration.tablets[session.tablet_id]["capabilities"].get(
+                    "asset_storage"
+                ) is not True
+                or "sounds" not in session.offered
+            ):
+                self._close_session(session_id)
+                raise RuntimeError("Tablet reported unsupported asset storage")
+            try:
+                session.asset_status = _parse_asset_status(payload)
+            except RuntimeError:
+                self._close_session(session_id)
+                raise
+            self.async_write_tablet_state(session.tablet_id)
+            return
         if isinstance(payload, dict) and payload.get("type") in {"command_result", "telemetry"}:
             self._receive_live(session, payload)
             return
@@ -1070,7 +1105,10 @@ class NjorunRuntime:
             ):
                 raise RuntimeError("No matching configuration operation is pending")
             validate_effective(actual, tablet["capabilities"])
-            if actual != operation.settings:
+            expected_applied = _expected_ack_settings(
+                operation.settings, tablet["capabilities"]
+            )
+            if actual != expected_applied:
                 raise RuntimeError("Tablet acknowledgement differs from its configuration")
             previous = self.applied.get(session.tablet_id)
             if previous and operation.revision < previous["revision"]:
@@ -1089,6 +1127,42 @@ class NjorunRuntime:
                 self.completed_operations = set(list(self.completed_operations)[-512:])
         self._clear_configuration_issue(session.tablet_id)
         self.async_write_tablet_state(session.tablet_id)
+        self._schedule_applied_asset_sync(session.tablet_id, actual)
+
+    def _schedule_applied_asset_sync(
+        self, tablet_id: str, applied_settings: dict[str, Any]
+    ) -> None:
+        """Reclaim sounds no longer used after a configuration has been acknowledged."""
+        library = getattr(self, "sound_library", None)
+        capabilities = self.configuration.tablets.get(tablet_id, {}).get("capabilities", {})
+        session = self._active_session_for_tablet(tablet_id)
+        if (
+            library is None
+            or capabilities.get("asset_storage") is not True
+            or session is None
+            or "sounds" not in session.offered
+        ):
+            return
+        audio = (
+            applied_settings.get("notification_audio", {})
+            if capabilities.get("notification_audio") is True
+            else {}
+        )
+        task = self.hass.async_create_task(self._sync_applied_assets(tablet_id, audio))
+        self._asset_tasks.add(task)
+        task.add_done_callback(self._asset_tasks.discard)
+
+    async def _sync_applied_assets(
+        self, tablet_id: str, applied_audio: dict[str, Any]
+    ) -> None:
+        """Synchronize in the background so ACK persistence is not held by asset traffic."""
+        library = getattr(self, "sound_library", None)
+        if library is None:
+            return
+        try:
+            await library.ensure_for_tablet(tablet_id, applied_audio)
+        except (RuntimeError, ValueError) as err:
+            _LOGGER.warning("Could not synchronize sounds for tablet %s: %s", tablet_id, err)
 
     async def _receive_rejection(
         self, connection: Any, session: Session, payload: dict[str, Any]
@@ -1163,7 +1237,7 @@ class NjorunRuntime:
         ir.async_delete_issue(self.hass, DOMAIN, f"configuration_{tablet_id}")
 
     async def async_configure(
-        self, args: dict[str, Any], *, expected_revision: int
+        self, args: dict[str, Any], *, expected_revision: int | None
     ) -> int:
         """Validate and atomically persist one configuration or binding mutation."""
         allowed_fields = {
@@ -1171,6 +1245,9 @@ class NjorunRuntime:
             "edit_profile": {"profile_id", "patch"},
             "delete_profile": {"profile_id"},
             "set_overrides": {"tablet_id", "overrides"},
+            "set_notification_audio_field": {
+                "tablet_id", "severity", "field", "value"
+            },
             "assign": {"tablet_id", "profile_id", "clear_overrides"},
             "remove_tablet": {"tablet_id"},
             "revoke": {"tablet_id"},
@@ -1181,6 +1258,9 @@ class NjorunRuntime:
             "edit_profile": {"profile_id", "patch"},
             "delete_profile": {"profile_id"},
             "set_overrides": {"tablet_id", "overrides"},
+            "set_notification_audio_field": {
+                "tablet_id", "severity", "field", "value"
+            },
             "assign": {"tablet_id", "profile_id"},
             "remove_tablet": {"tablet_id"},
             "revoke": {"tablet_id"},
@@ -1196,7 +1276,9 @@ class NjorunRuntime:
             raise RuntimeError("Invalid fields for configuration operation")
 
         async with self._lock:
-            if type(expected_revision) is not int or expected_revision != self.configuration.revision:
+            if expected_revision is None:
+                expected_revision = self.configuration.revision
+            elif type(expected_revision) is not int or expected_revision != self.configuration.revision:
                 raise RuntimeError("Configuration changed; refresh and retry")
             candidate = Configuration.restore(self.configuration.dump())
             candidate_bindings = {key: dict(value) for key, value in self.bindings.items()}
@@ -1230,6 +1312,28 @@ class NjorunRuntime:
                     candidate.set_overrides(
                         args["tablet_id"], args["overrides"], expected_revision
                     )
+                elif operation == "set_notification_audio_field":
+                    tablet_id = args["tablet_id"]
+                    tablet = candidate.tablets.get(tablet_id)
+                    if tablet is None:
+                        raise ConfigurationError("Unknown tablet")
+                    if tablet["capabilities"].get("notification_audio") is not True:
+                        raise ConfigurationError("Tablet does not support notification audio")
+                    severity = args["severity"]
+                    field_name = args["field"]
+                    if not isinstance(severity, str) or not isinstance(field_name, str):
+                        raise ConfigurationError("Invalid notification audio field")
+                    patch = validate_notification_audio(
+                        {severity: {field_name: args["value"]}}, partial=True
+                    )
+                    overrides = dict(tablet["overrides"])
+                    audio_override = {
+                        key: dict(fields)
+                        for key, fields in overrides.get("notification_audio", {}).items()
+                    }
+                    audio_override.setdefault(severity, {}).update(patch[severity])
+                    overrides["notification_audio"] = audio_override
+                    candidate.set_overrides(tablet_id, overrides, expected_revision)
                 elif operation == "assign":
                     clear = args.get("clear_overrides", False)
                     if type(clear) is not bool:
@@ -1271,6 +1375,28 @@ class NjorunRuntime:
                         raise RuntimeError("Tablet has no active binding")
             except ConfigurationError as err:
                 raise RuntimeError(str(err)) from err
+
+            sound_library = getattr(self, "sound_library", None)
+            if sound_library is not None:
+                audio_profiles = {
+                    f"profile:{profile_id}": profile["settings"].get(
+                        "notification_audio", {}
+                    )
+                    for profile_id, profile in candidate.profiles.items()
+                }
+                audio_profiles.update(
+                    {
+                        f"tablet:{tablet_id}": tablet["overrides"].get(
+                            "notification_audio", {}
+                        )
+                        for tablet_id, tablet in candidate.tablets.items()
+                        if "notification_audio" in tablet["overrides"]
+                    }
+                )
+                try:
+                    sound_library.validate_profiles(audio_profiles)
+                except ValueError as err:
+                    raise RuntimeError(str(err)) from err
 
             await self._async_save(
                 configuration=candidate,
@@ -1330,6 +1456,21 @@ class NjorunRuntime:
             expected_revision=self.configuration.revision,
         )
 
+    async def async_set_notification_audio_field(
+        self, tablet_id: str, severity: str, field: str, value: Any
+    ) -> None:
+        """Set one audio override after reading and merging it under the runtime lock."""
+        await self.async_configure(
+            {
+                "operation": "set_notification_audio_field",
+                "tablet_id": tablet_id,
+                "severity": severity,
+                "field": field,
+                "value": value,
+            },
+            expected_revision=None,
+        )
+
     async def async_use_profile_values(self, tablet_id: str) -> None:
         """Clear all per-tablet overrides so the tablet follows its profile again."""
         tablet = self.configuration.tablets.get(tablet_id)
@@ -1371,6 +1512,12 @@ class NjorunRuntime:
     async def async_unload(self) -> None:
         """Close per-entry subscriptions and ephemeral state after unload."""
         self._closed = True
+        tasks = tuple(self._asset_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._asset_tasks.clear()
         for session_id in tuple(self.sessions):
             self._close_session(session_id, close_reason="unloaded")
         self.pending_operations.clear()
@@ -1401,6 +1548,29 @@ class NjorunRuntime:
             raise RuntimeError("Management session is not confirmed")
         snapshot = self.configuration.snapshot(session.tablet_id)
         capabilities = self.configuration.tablets[session.tablet_id]["capabilities"]
+        if (
+            capabilities.get("asset_storage") is True
+            and "sounds" in session.offered
+            and getattr(self, "sound_library", None) is not None
+        ):
+            try:
+                # Asset status and any required uploads travel over the live session. Do this
+                # before creating/sending a configuration operation, without holding _lock.
+                await self.sound_library.ensure_for_tablet(
+                    session.tablet_id,
+                    snapshot.settings["notification_audio"]
+                    if capabilities.get("notification_audio") is True
+                    else {},
+                )
+            except ValueError as err:
+                raise RuntimeError(str(err)) from err
+        # Uploads yield for many command round trips. A newer revision or replacement session
+        # may have superseded this send while it was waiting; never send that stale snapshot.
+        if self._active_session_for_tablet(session.tablet_id) is not session:
+            raise RuntimeError("Management session changed during asset synchronization")
+        latest = self.configuration.snapshot(session.tablet_id)
+        if latest.revision != snapshot.revision or latest.settings != snapshot.settings:
+            return
         transport_settings = _transport_settings(snapshot.settings, capabilities)
         operation_id = uuid.uuid4().hex
         expires_at = int(time.time() + OPERATION_TTL)
@@ -1447,6 +1617,18 @@ class NjorunRuntime:
             return None
         return session.telemetry
 
+    def asset_status(self, tablet_id: str) -> dict[str, Any] | None:
+        """Latest authenticated storage report, only for this active supported session."""
+        session = self._active_session_for_tablet(tablet_id)
+        capabilities = self.configuration.tablets.get(tablet_id, {}).get("capabilities", {})
+        if (
+            session is None
+            or capabilities.get("asset_storage") is not True
+            or "sounds" not in session.offered
+        ):
+            return None
+        return deepcopy(session.asset_status)
+
     def _receive_live(self, session: Session, payload: dict[str, Any]) -> None:
         """Handle an authenticated `command_result` or `telemetry`; anything else ends the session."""
         if payload["type"] == "telemetry":
@@ -1488,10 +1670,27 @@ class NjorunRuntime:
         session = self._active_session_for_tablet(tablet_id)
         if session is None or session.noise is None or session.subscription_id is None:
             raise RuntimeError("The tablet is not connected")
-        if name not in session.offered or name not in {"wake", "backlight"}:
+        part = {
+            "wake": "wake",
+            "backlight": "backlight",
+            "notify": "notifications",
+            "dismiss_notification": "notifications",
+            "sound_status": "sounds",
+            "sound_begin": "sounds",
+            "sound_chunk": "sounds",
+            "sound_commit": "sounds",
+            "sound_delete": "sounds",
+        }.get(name)
+        if part is None or part not in session.offered:
             raise RuntimeError("The tablet does not support this command")
         if (name == "wake") != (value is None) or (
             name == "backlight" and not valid_backlight(value, partial=True)
+        ) or (
+            name == "notify" and not valid_notification(value)
+        ) or (
+            name == "dismiss_notification" and not valid_dismiss_notification(value)
+        ) or (
+            name.startswith("sound_") and not _valid_sound_command(name, value)
         ):
             raise RuntimeError("Invalid command value")
         if len(session.pending_commands) >= MAX_PENDING_COMMANDS:
@@ -1504,7 +1703,15 @@ class NjorunRuntime:
             "value": value,
             "expires_at": int(time.time() + COMMAND_TTL),
         }
-        frame = session.noise.encrypt(json.dumps(payload, separators=(",", ":")).encode())
+        try:
+            plaintext = json.dumps(
+                payload, separators=(",", ":"), ensure_ascii=False
+            ).encode("utf-8")
+        except (TypeError, ValueError, UnicodeEncodeError) as err:
+            raise RuntimeError("Invalid command value") from err
+        if len(plaintext) > MAX_PLAINTEXT_BYTES:
+            raise RuntimeError("The command exceeds the transport size limit")
+        frame = session.noise.encrypt(plaintext)
         future: asyncio.Future[None] = self.hass.loop.create_future()
         session.pending_commands[command_id] = (name, value, future)
         try:
@@ -2032,6 +2239,7 @@ class NjorunRuntime:
             session.expiry_handle = None
         session.phase = "closed"
         session.telemetry = None
+        session.asset_status = None
         for _name, _value, future in session.pending_commands.values():
             if not future.done():
                 future.set_exception(RuntimeError("The tablet session ended"))
@@ -2139,11 +2347,63 @@ def _safe_timestamp(value: Any) -> float:
     return float(value)
 
 
+def _parse_asset_status(payload: Any) -> dict[str, Any]:
+    """Validate the bounded storage report carried on the authenticated live channel."""
+    fields = {
+        "type",
+        "format_version",
+        "total_bytes",
+        "used_bytes",
+        "free_bytes",
+        "upload_free_bytes",
+        "max_sound_bytes",
+        "pcm_bytes_per_second",
+        "sounds",
+    }
+    if not isinstance(payload, dict) or set(payload) != fields or payload.get("type") != "asset_status":
+        raise RuntimeError("Invalid tablet asset status")
+    if type(payload["format_version"]) is not int or payload["format_version"] != 1:
+        raise RuntimeError("Unsupported tablet asset status version")
+    byte_fields = ("total_bytes", "used_bytes", "free_bytes", "upload_free_bytes")
+    if any(
+        type(payload[field]) is not int
+        or not 0 <= payload[field] <= _MAX_ASSET_STORAGE_BYTES
+        for field in byte_fields
+    ):
+        raise RuntimeError("Invalid tablet asset storage size")
+    if (
+        payload["used_bytes"] + payload["free_bytes"] != payload["total_bytes"]
+        or payload["upload_free_bytes"] > payload["free_bytes"]
+    ):
+        raise RuntimeError("Inconsistent tablet asset storage size")
+    if (
+        type(payload["max_sound_bytes"]) is not int
+        or payload["max_sound_bytes"] != _MAX_ASSET_SOUND_BYTES
+        or type(payload["pcm_bytes_per_second"]) is not int
+        or payload["pcm_bytes_per_second"] != _ASSET_PCM_BYTES_PER_SECOND
+    ):
+        raise RuntimeError("Invalid tablet sound storage limits")
+    sounds = payload["sounds"]
+    if (
+        not isinstance(sounds, list)
+        or len(sounds) > _MAX_ASSET_SOUNDS
+        or any(not isinstance(identity, str) or not _ASSET_ID.fullmatch(identity) for identity in sounds)
+        or len(set(sounds)) != len(sounds)
+    ):
+        raise RuntimeError("Invalid tablet sound catalogue")
+    return deepcopy(payload)
+
+
+def _valid_sound_command(name: str, value: Any) -> bool:
+    """Defer protocol shape checks to the shared sound manager module."""
+    from .sounds import valid_sound_command
+
+    return valid_sound_command(name, value)
+
+
 def _effective_settings(configuration: Configuration, tablet_id: str) -> dict[str, Any]:
     """Compute settings from an arbitrary configuration candidate."""
-    tablet = configuration.tablets[tablet_id]
-    profile = configuration.profiles[tablet["profile_id"]]
-    return validate_settings(profile["settings"] | tablet["overrides"])
+    return configuration.snapshot(tablet_id).settings
 
 
 def _transport_settings(
@@ -2158,4 +2418,37 @@ def _transport_settings(
     if capabilities.get("camera_motion") is not True:
         result.pop("camera_motion_enabled", None)
         result.pop("camera_motion_sensitivity", None)
+    if capabilities.get("notification_audio") is not True:
+        result.pop("notification_audio", None)
+    elif capabilities.get("asset_storage") is not True:
+        result["notification_audio"] = _builtin_fallback_audio(
+            result["notification_audio"]
+        )
+    return result
+
+
+def _expected_ack_settings(
+    settings: dict[str, Any], capabilities: dict[str, Any]
+) -> dict[str, Any]:
+    """Normalize intentionally omitted capability-specific settings for ACK comparison."""
+    expected = deepcopy(settings)
+    if capabilities.get("camera_motion") is not True:
+        expected["camera_motion_enabled"] = DEFAULTS["camera_motion_enabled"]
+        expected["camera_motion_sensitivity"] = DEFAULTS["camera_motion_sensitivity"]
+    if capabilities.get("notification_audio") is not True:
+        expected["notification_audio"] = deepcopy(DEFAULTS["notification_audio"])
+    elif capabilities.get("asset_storage") is not True:
+        expected["notification_audio"] = _builtin_fallback_audio(
+            expected["notification_audio"]
+        )
+    return expected
+
+
+def _builtin_fallback_audio(audio: dict[str, Any]) -> dict[str, Any]:
+    """Use the severity's built-in sound when a panel cannot store custom assets."""
+    result = deepcopy(audio)
+    for severity, profile in result.items():
+        if isinstance(profile, dict) and isinstance(profile.get("sound"), str):
+            if profile["sound"].startswith("custom:"):
+                profile["sound"] = DEFAULTS["notification_audio"][severity]["sound"]
     return result

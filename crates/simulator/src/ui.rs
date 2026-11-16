@@ -34,6 +34,13 @@ use generated::{
 
 #[path = "control_adapter.rs"]
 mod control_adapter;
+#[cfg(test)]
+#[path = "../../../experiments/p4-build/src/notifications.rs"]
+mod firmware_notifications;
+#[path = "notification_view.rs"]
+mod notification_view;
+#[path = "notifications.rs"]
+mod notifications;
 #[cfg(feature = "qualification")]
 use generated::{CommissioningWindow, InstanceItem, WifiItem};
 
@@ -88,6 +95,8 @@ pub use qualification::{
 
 #[derive(Clone)]
 struct ViewState {
+    notifications: RefCell<njorun_app_core::notifications::NotificationCenter>,
+    pending_notification_results: VecDeque<crate::NotificationReceipt>,
     dashboard: Option<Dashboard>,
     settings: AppliedSettings,
     daylight: bool,
@@ -125,6 +134,8 @@ impl ViewState {
         let display = display_controller.state(0, &settings.settings);
         let german = settings.settings.language == "de";
         Self {
+            notifications: RefCell::new(njorun_app_core::notifications::NotificationCenter::new()),
+            pending_notification_results: VecDeque::new(),
             dashboard: None,
             settings,
             daylight: true,
@@ -252,6 +263,7 @@ fn install_callbacks(
     install_display_callbacks(ui, state);
     install_details_callback(ui, state);
     control_adapter::install_media_navigation(ui);
+    notifications::install(ui, state);
 }
 
 #[allow(clippy::too_many_lines)] // Keep the UI event/property mapping together.
@@ -508,7 +520,16 @@ fn show_command_enqueue_failure(
             (false, "de") => "Befehle nicht verfügbar",
             (false, _) => "Commands unavailable",
         };
-        ui.set_connection_text(message.into());
+        notifications::publish_system(
+            &state,
+            "command",
+            "Action not sent",
+            "Aktion nicht gesendet",
+            message,
+            njorun_app_core::notifications::Severity::Error,
+            0,
+        );
+        notifications::render(&ui, &state);
         ui.set_command_warning(true);
     }
 }
@@ -538,7 +559,11 @@ fn start_event_timer(
             control_adapter::render_media(&ui, tile);
             ui.set_image_status(image_status(&current).into());
         }
-        if state.borrow_mut().update_display() {
+        let expired = {
+            let current = state.borrow();
+            current.notifications.borrow_mut().expire(current.now_ms())
+        };
+        if state.borrow_mut().update_display() || expired {
             render(&ui, &state.borrow());
         }
         update_entity_image(&ui, &state, &commands);
@@ -577,6 +602,9 @@ fn apply_runtime_event(
 ) {
     let initial_size = initial_size.into();
     match event {
+        RuntimeEvent::Notification(delivery) => {
+            notifications::receive(ui, state, delivery);
+        }
         RuntimeEvent::EntityLimit(count) => {
             state.borrow_mut().omitted_entities = count;
             render(ui, &state.borrow());
@@ -687,6 +715,16 @@ fn apply_runtime_event(
             }
         }
         RuntimeEvent::ActionError { entity_id, message } => {
+            notifications::publish_system(
+                &state.borrow(),
+                "action",
+                "Action failed",
+                "Aktion fehlgeschlagen",
+                &message,
+                njorun_app_core::notifications::Severity::Error,
+                0,
+            );
+            notifications::render(ui, &state.borrow());
             if state.borrow().selected_entity.as_deref() == Some(entity_id.as_str()) {
                 ui.set_entity_error(message.into());
             }
@@ -1080,6 +1118,14 @@ fn retry_settings_acknowledgements(
             Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => break,
         }
     }
+    while let Some(receipt) = state.pending_notification_results.front().cloned() {
+        match commands.try_send(RuntimeCommand::NotificationResult(receipt)) {
+            Ok(()) => {
+                state.pending_notification_results.pop_front();
+            }
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => break,
+        }
+    }
 }
 
 fn open_details(ui: &slint::Weak<MainWindow>, state: &Rc<RefCell<ViewState>>, entity_id: &str) {
@@ -1331,6 +1377,7 @@ fn render(ui: &MainWindow, state: &ViewState) {
     ui.set_show_clock(state.display.show_clock);
     ui.set_clock_time(state.clock_label.as_str().into());
     ui.set_display_dim_opacity(f32::from(100_u8.saturating_sub(state.display.brightness)) / 100.0);
+    notifications::render(ui, state);
 }
 
 fn render_appearance(ui: &MainWindow, settings: &njorun_app_core::settings::Settings, dark: bool) {

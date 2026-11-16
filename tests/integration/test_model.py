@@ -2,6 +2,7 @@
 import json
 import importlib.util
 import re
+from copy import deepcopy
 from pathlib import Path
 import sys
 import unittest
@@ -201,6 +202,104 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaises(ConfigurationError):
             Configuration.restore(older)
 
+    def test_notification_audio_defaults_are_complete_and_profiles_accept_nested_patches(self):
+        audio = self.config.snapshot("one").settings["notification_audio"]
+        self.assertEqual(set(audio), set(model.NOTIFICATION_AUDIO_SEVERITIES))
+        self.assertEqual(
+            audio,
+            {
+                "info": {"mode": "mute", "sound": "chime", "volume": 50, "interval_s": 30},
+                "success": {"mode": "mute", "sound": "success", "volume": 50, "interval_s": 30},
+                "warning": {"mode": "mute", "sound": "warning", "volume": 50, "interval_s": 30},
+                "error": {"mode": "mute", "sound": "error", "volume": 50, "interval_s": 30},
+                "alarm": {"mode": "mute", "sound": "alarm", "volume": 50, "interval_s": 30},
+            },
+        )
+        self.config.edit_profile(
+            "shared",
+            {"notification_audio": {"info": {"mode": "once", "volume": 72}}},
+            self.config.revision,
+        )
+        self.assertEqual(self.config.snapshot("two").settings["notification_audio"]["info"]["mode"], "once")
+        self.assertEqual(self.config.snapshot("two").settings["notification_audio"]["info"]["volume"], 72)
+        self.assertEqual(self.config.snapshot("two").settings["notification_audio"]["info"]["sound"], "chime")
+
+    def test_sparse_tablet_audio_override_preserves_profile_updates_and_other_fields(self):
+        self.config.set_overrides(
+            "one",
+            {"notification_audio": {"info": {"mode": "once", "volume": 65}}},
+            self.config.revision,
+        )
+        self.config.edit_profile(
+            "shared",
+            {"notification_audio": {
+                "info": {"sound": "warning"},
+                "alarm": {"mode": "interval_until_read", "interval_s": 12},
+            }},
+            self.config.revision,
+        )
+        audio = self.config.snapshot("one").settings["notification_audio"]
+        self.assertEqual(audio["info"], {"mode": "once", "sound": "warning", "volume": 65, "interval_s": 30})
+        self.assertEqual(audio["alarm"]["mode"], "interval_until_read")
+        self.assertEqual(audio["success"]["sound"], "success")
+        self.assertEqual(
+            self.config.tablets["one"]["overrides"]["notification_audio"],
+            {"info": {"mode": "once", "volume": 65}},
+        )
+
+    def test_older_profiles_and_applied_settings_migrate_audio_defaults(self):
+        older = self.config.dump()
+        for profile in older["profiles"].values():
+            profile["settings"].pop("notification_audio")
+        restored = Configuration.restore(older)
+        self.assertEqual(
+            restored.snapshot("one").settings["notification_audio"],
+            model.DEFAULTS["notification_audio"],
+        )
+        migrated = model.migrate_settings(
+            {key: deepcopy(value) for key, value in model.DEFAULTS.items() if key != "notification_audio"},
+            complete=True,
+        )
+        self.assertEqual(migrated["notification_audio"], model.DEFAULTS["notification_audio"])
+
+    def test_notification_audio_requires_exact_fields_and_strict_integer_bounds(self):
+        valid = deepcopy(model.DEFAULTS["notification_audio"])
+        model.validate_settings({**model.DEFAULTS, "notification_audio": valid})
+        valid_custom = deepcopy(valid)
+        valid_custom["info"]["sound"] = "custom:door_bell-1"
+        model.validate_settings({**model.DEFAULTS, "notification_audio": valid_custom})
+        valid["info"].update(volume=0, interval_s=86400)
+        model.validate_settings({**model.DEFAULTS, "notification_audio": valid})
+        invalid = (
+            {**valid, "urgent": valid["alarm"]},
+            {key: value for key, value in valid.items() if key != "alarm"},
+            {**valid, "info": {**valid["info"], "extra": 1}},
+            {**valid, "info": {key: value for key, value in valid["info"].items() if key != "sound"}},
+            {**valid, "info": {**valid["info"], "mode": "repeat"}},
+            {**valid, "info": {**valid["info"], "sound": "bell"}},
+            {**valid, "info": {**valid["info"], "sound": "custom:bad id"}},
+            {**valid, "info": {**valid["info"], "volume": True}},
+            {**valid, "info": {**valid["info"], "volume": 101}},
+            {**valid, "info": {**valid["info"], "interval_s": False}},
+            {**valid, "info": {**valid["info"], "interval_s": 86401}},
+        )
+        for audio in invalid:
+            with self.subTest(audio=audio), self.assertRaises(ConfigurationError):
+                model.validate_settings({**model.DEFAULTS, "notification_audio": audio})
+
+    def test_notification_audio_capability_is_optional_and_strictly_boolean(self):
+        old = dict(CAPABILITIES)
+        self.assertEqual(model.validate_capabilities(old), old)
+        capable = {**old, "notification_audio": True}
+        self.assertEqual(model.validate_capabilities(capable), capable)
+        storage = {**old, "asset_storage": True}
+        self.assertEqual(model.validate_capabilities(storage), storage)
+        for invalid in (0, 1, "true", None):
+            with self.subTest(value=invalid), self.assertRaises(ConfigurationError):
+                model.validate_capabilities({**old, "notification_audio": invalid})
+            with self.subTest(storage_value=invalid), self.assertRaises(ConfigurationError):
+                model.validate_capabilities({**old, "asset_storage": invalid})
+
     def test_accessibility_migration_cases_match_the_shared_fixture(self):
         fixture = Path(__file__).resolve().parents[2] / "protocol/fixtures/settings-accessibility-cases.json"
         for case in json.loads(fixture.read_text()):
@@ -353,6 +452,9 @@ class ClientIdTests(unittest.TestCase):
 
 
 class OptionsMenuTests(unittest.TestCase):
+    def test_sound_library_can_be_managed_before_pairing_a_tablet(self):
+        self.assertIn("notification_sounds", model.options_menu(profiles=1, sounds_available=True))
+
     def test_one_profile_offers_editing_creating_and_logging(self):
         self.assertEqual(
             model.options_menu(profiles=1),

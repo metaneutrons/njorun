@@ -773,7 +773,7 @@ mod tests {
     #[test]
     fn the_slot_size_is_the_one_read_from_the_partition_table() {
         let big = Context {
-            slot_bytes: 14 * 1024 * 1024,
+            slot_bytes: 15 * 1024 * 1024,
             ..context()
         };
         let mut gate = InstallGate::new();

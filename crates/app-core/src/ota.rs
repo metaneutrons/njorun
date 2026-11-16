@@ -27,7 +27,7 @@ pub const BOARD: &str = "d1001";
 pub const HARDWARE_REVISION: &str = "1";
 /// The layout ID of the partition table this firmware is built for (the header of
 /// `experiments/p4-build/partitions.d1001.csv`). A manifest names the layout its images fit.
-pub const PARTITION_LAYOUT: &str = "d1001-32m-2xota14";
+pub const PARTITION_LAYOUT: &str = "d1001-32m-2xota15";
 /// Minutes the new firmware has to confirm a management session before it rolls back.
 pub const CONFIRM_WINDOW_MS: u64 = 5 * 60 * 1_000;
 /// Fewest OTA slots for the `ota` capability: the running one and the inactive one.

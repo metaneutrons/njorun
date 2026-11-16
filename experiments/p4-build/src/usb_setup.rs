@@ -9,8 +9,8 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use njorun_app_core::improv::{
-    check_settings, device_info_frame, error_frame, parse_command, redirect_frame, scan_frames,
-    state_frame, Command, ErrorCode, Frame, Parser, Settings, State,
+    Command, ErrorCode, Frame, Parser, Settings, State, check_settings, device_info_frame,
+    error_frame, parse_command, redirect_frame, scan_frames, state_frame,
 };
 
 use crate::commissioning::Action;

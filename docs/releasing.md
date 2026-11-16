@@ -77,6 +77,17 @@ fixture. It ships a copy of the public keys, `custom_components/njorun/release-k
 copy `protocol/release-keys.json` over it whenever the keys change (a test fails
 otherwise). A fork also changes `REPOSITORY` in `custom_components/njorun/firmware.py`.
 
+## Current D1001 layout
+
+`d1001-32m-2xota15` has two 15 MiB OTA slots and a 1.875 MiB LittleFS asset partition.
+The 14 MiB layout cannot migrate through an application-only OTA: its second-slot and asset
+addresses differ. Publish a factory artifact for USB migration, reset OTA selection metadata
+and reinitialize the moved asset range while preserving NVS credentials unless the user
+requested a reset. See [asset migration](assets.md#migration-from-the-14-mib-slot-layout).
+CI derives image budgets from the CSV and checks that firmware, workflow and capability fixture
+use the same layout identity. Recovery for smaller-flash devices is tracked separately in
+[issue #132](https://github.com/metaneutrons/njorun/issues/132).
+
 ## What still needs the owner or later items
 
 - The signing keys, the `release` environment and the secret (above).

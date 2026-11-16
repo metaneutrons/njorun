@@ -3,6 +3,8 @@
 
 use njorun_app_core::{Dashboard, settings::AppliedSettings};
 
+pub use njorun_app_core::notifications::delivery::{NotificationDelivery, NotificationReceipt};
+
 /// Native UI and automated qualification share these commands.
 #[derive(Debug, serde::Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
@@ -24,6 +26,8 @@ pub enum RuntimeCommand {
         path: String,
     },
     SettingsApplied(u64),
+    /// UI admission result, not a human read receipt.
+    NotificationResult(NotificationReceipt),
     Stop,
 }
 
@@ -31,6 +35,7 @@ pub enum RuntimeCommand {
 #[derive(Debug, serde::Serialize)]
 #[serde(tag = "event", content = "payload", rename_all = "snake_case")]
 pub enum RuntimeEvent {
+    Notification(NotificationDelivery),
     Dashboard(Dashboard),
     Settings(Box<AppliedSettings>),
     Status(String),

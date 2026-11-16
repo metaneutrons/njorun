@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use log::{LevelFilter, Log, Metadata, Record};
 use njorun_app_core::logging::{
-    format_line, loki_push, parse_line, wall_nanos, Entry, Level, Origin, SinkSetting,
+    Entry, Level, Origin, SinkSetting, format_line, loki_push, parse_line, wall_nanos,
 };
 
 use crate::board;

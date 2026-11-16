@@ -1,0 +1,203 @@
+import { Palette } from "palette.slint";
+
+export struct NoticeItem {
+    id: string,
+    origin: string,
+    title: string,
+    message: string,
+    severity: string,
+    acknowledged: bool,
+}
+
+component NoticeButton inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    height: 56px;
+    min-width: 56px;
+    border-radius: 14px;
+    background: touch.pressed ? Palette.surface-pressed : Palette.soft;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        x: 12px; width: parent.width - 24px; height: parent.height;
+        text: root.label; color: Palette.text; font-size: 18px; font-weight: 600;
+        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component NotificationIndicator inherits Rectangle {
+    in property <int> count;
+    in property <bool> german;
+    in property <bool> urgent;
+    callback clicked();
+    width: 56px;
+    height: 56px;
+    border-radius: 14px;
+    background: touch.pressed ? Palette.surface-pressed : Palette.soft;
+    accessible-role: button;
+    accessible-label: (root.german ? "Meldungen: " : "Notifications: ") + root.count;
+    accessible-action-default => { root.clicked(); }
+    Image {
+        source: @image-url("../../../assets/icons/information-outline.svg");
+        x: 8px; y: 16px; width: 24px; height: 24px;
+        colorize: root.urgent ? Palette.error : Palette.accent;
+    }
+    Text {
+        x: 32px; width: 22px; height: parent.height;
+        text: root.count; color: root.urgent ? Palette.error : Palette.text;
+        font-size: 18px; font-weight: 700; vertical-alignment: center;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+component NoticeCard inherits Rectangle {
+    in property <NoticeItem> item;
+    in property <bool> german;
+    in property <bool> compact;
+    callback read();
+    callback remove();
+    callback open();
+    private property <color> tone: item.severity == "error" || item.severity == "alarm"
+        ? Palette.error : item.severity == "warning" ? Palette.warning : Palette.accent;
+    private property <string> severity-label: item.severity == "alarm" ? "Alarm"
+        : item.severity == "error" ? (root.german ? "Fehler" : "Error")
+        : item.severity == "warning" ? (root.german ? "Warnung" : "Warning")
+        : item.severity == "success" ? (root.german ? "Erfolg" : "Success")
+        : (root.german ? "Hinweis" : "Information");
+    height: content.preferred-height;
+    background: Palette.surface;
+    border-radius: 18px;
+    border-width: 2px;
+    border-color: root.tone;
+    // Absorb pointer events throughout the card, including padding between controls.
+    TouchArea { }
+    content := VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Text {
+            text: root.severity-label + " · " + (item.origin == "ha" ? "Home Assistant" : "Njörun");
+            color: root.tone; font-size: 17px; font-weight: 600; overflow: elide;
+        }
+        Text {
+            text: item.title; color: Palette.text; font-size: 24px; font-weight: 600;
+            wrap: word-wrap; max-lines: root.compact ? 2 : 0; overflow: elide;
+        }
+        Text {
+            text: item.message; color: Palette.text; font-size: 20px; wrap: word-wrap;
+            max-lines: root.compact ? 2 : 0; overflow: elide;
+        }
+        if !root.compact && item.severity == "alarm": Text {
+            text: root.german ? "Gelesen bestätigt nur diese Meldung. Der Alarm bleibt unverändert."
+                : "Marking this message read does not reset the alarm.";
+            color: Palette.muted; font-size: 17px; wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            if root.compact: NoticeButton {
+                label: root.german ? "Lesen" : "Read";
+                clicked => { root.open(); }
+            }
+            if !item.acknowledged: NoticeButton {
+                label: root.german ? "Gelesen" : "Mark read";
+                clicked => { root.read(); }
+            }
+            if item.acknowledged: Text {
+                text: root.german ? "Gelesen" : "Read"; color: Palette.muted; font-size: 17px;
+                vertical-alignment: center;
+            }
+            if !root.compact && item.acknowledged && (item.origin == "ha" || item.id == "command" || item.id == "action"): NoticeButton {
+                label: root.german ? "Entfernen" : "Remove";
+                clicked => { root.remove(); }
+            }
+        }
+    }
+}
+
+// Shared overlay for the dashboard and all entity detail screens. It never participates
+// in their layouts, so appearing/expiring messages cannot move a card under a finger.
+export component NotificationLayer inherits Rectangle {
+    in property <[NoticeItem]> items;
+    in property <NoticeItem> preview;
+    in property <bool> has-preview;
+    in property <bool> german;
+    in property <bool> floating-indicator;
+    in property <length> top-inset;
+    in-out property <bool> panel-open;
+    callback read(string, string);
+    callback remove(string, string);
+    callback activity();
+
+    if root.floating-indicator && root.items.length > 0 && !root.panel-open: NotificationIndicator {
+        x: parent.width - self.width - 16px;
+        y: parent.height - self.height - 16px;
+        count: root.items.length; german: root.german;
+        urgent: root.preview.severity == "alarm" || root.preview.severity == "error";
+        clicked => { root.panel-open = true; root.activity(); }
+    }
+    if root.has-preview && !root.panel-open: Rectangle {
+        x: parent.width - self.width - 16px;
+        y: root.top-inset;
+        width: min(parent.width - 32px, 560px);
+        height: min(preview-card.height, max(0px, parent.height - self.y - 16px));
+        clip: true;
+        Flickable {
+            width: parent.width; height: parent.height;
+            content-width: self.width; content-height: preview-card.height;
+            preview-card := NoticeCard {
+                width: parent.width; item: root.preview; compact: true; german: root.german;
+                read => { root.read(self.item.origin, self.item.id); root.activity(); }
+                open => { root.panel-open = true; root.activity(); }
+            }
+        }
+    }
+    if root.panel-open: Rectangle {
+        background: #00000066;
+        TouchArea { clicked => { root.panel-open = false; root.activity(); } }
+        Rectangle {
+            x: parent.width - self.width;
+            width: min(parent.width, 640px);
+            height: parent.height;
+            background: Palette.page;
+            TouchArea { }
+            VerticalLayout {
+                padding: 16px;
+                spacing: 14px;
+                HorizontalLayout {
+                    height: 56px;
+                    spacing: 12px;
+                    Text {
+                        text: root.german ? "Meldungen" : "Notifications";
+                        color: Palette.text; font-size: 26px; font-weight: 600;
+                        horizontal-stretch: 1; min-width: 0px; overflow: elide;
+                        vertical-alignment: center;
+                    }
+                    NoticeButton {
+                        width: 112px;
+                        label: root.german ? "Schließen" : "Close";
+                        clicked => { root.panel-open = false; root.activity(); }
+                    }
+                }
+                if root.items.length == 0: Text {
+                    text: root.german ? "Keine Meldungen" : "No notifications";
+                    color: Palette.muted; font-size: 20px;
+                }
+                Flickable {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: cards.preferred-height;
+                    cards := VerticalLayout {
+                        width: parent.width;
+                        spacing: 12px;
+                        for item in root.items: NoticeCard {
+                            item: item; german: root.german;
+                            read => { root.read(item.origin, item.id); root.activity(); }
+                            remove => { root.remove(item.origin, item.id); root.activity(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,9 +1,9 @@
 use std::{
     rc::Rc,
     sync::{
-        atomic::{AtomicBool, AtomicU8, Ordering},
-        mpsc::{channel, Receiver, Sender, TryRecvError},
         Arc,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+        mpsc::{Receiver, Sender, TryRecvError, channel},
     },
     time::Duration,
 };
@@ -21,14 +21,19 @@ use slint::platform::software_renderer::{
 use slint::platform::{Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, Image, LogicalPosition, PhysicalSize, Rgb8Pixel, SharedPixelBuffer};
 
+mod audio;
 mod commissioning;
 mod dashboard;
 mod ha;
 mod logging;
 mod management;
 mod network_apply;
+#[path = "../../../crates/simulator/src/notification_view.rs"]
+mod notification_view;
+mod notifications;
 mod ota;
 mod pairing;
+mod sound_store;
 mod store;
 mod uplink;
 mod usb_setup;
@@ -108,6 +113,8 @@ struct D1001Ui {
     settings: Settings,
     /// Idle timeout and wake policy.
     display: DisplayController,
+    notifications: notifications::Adapter,
+    audio: Option<audio::Player>,
     /// The display output last sent to the hardware; `None` until the first update.
     display_state: Option<DisplayState>,
     /// A wake touch is consumed until its release so it cannot press a control.
@@ -266,6 +273,42 @@ mod board {
     pub fn display_sync() -> Result<(), i32> {
         let result = unsafe { d1001::njorun_d1001_display_sync() };
         (result == 0).then_some(()).ok_or(result)
+    }
+
+    pub fn audio_init() -> Result<(), i32> {
+        let code = unsafe { d1001::njorun_d1001_audio_init() };
+        if code == 0 { Ok(()) } else { Err(code) }
+    }
+    pub fn audio_begin(volume: u8) -> Result<(), i32> {
+        let code = unsafe { d1001::njorun_d1001_audio_begin(volume) };
+        if code == 0 { Ok(()) } else { Err(code) }
+    }
+    pub fn audio_write(pcm: &[u8]) -> Result<(), i32> {
+        if pcm.len() > 2048 || pcm.len() % 4 != 0 {
+            return Err(-1);
+        }
+        let code = unsafe { d1001::njorun_d1001_audio_write(pcm.as_ptr(), pcm.len()) };
+        if code == 0 { Ok(()) } else { Err(code) }
+    }
+    pub fn audio_end() -> Result<(), i32> {
+        let code = unsafe { d1001::njorun_d1001_audio_end() };
+        if code == 0 { Ok(()) } else { Err(code) }
+    }
+    pub fn asset_storage_init() -> Result<(), i32> {
+        let code = unsafe { d1001::njorun_d1001_asset_storage_init() };
+        if code == 0 { Ok(()) } else { Err(code) }
+    }
+    pub fn asset_storage_available() -> bool {
+        unsafe { d1001::njorun_d1001_asset_storage_available() }
+    }
+    pub fn asset_storage_info() -> Result<(u32, u32), i32> {
+        let (mut total, mut used) = (0, 0);
+        let code = unsafe { d1001::njorun_d1001_asset_storage_info(&mut total, &mut used) };
+        if code == 0 {
+            Ok((total, used))
+        } else {
+            Err(code)
+        }
     }
 
     pub fn backlight_set(percent: u8) -> Result<(), i32> {
@@ -976,6 +1019,16 @@ impl D1001Ui {
         ui.show().map_err(|error| error.to_string())?;
         log::debug!(target: "app", "commissioning window shown");
 
+        if let Err(code) = board::asset_storage_init() {
+            log::warn!(target: "assets", "asset storage unavailable: {code}");
+        }
+        let audio = match audio::Player::start() {
+            Ok(player) => Some(player),
+            Err(error) => {
+                log::warn!(target: "audio", "{error}");
+                None
+            }
+        };
         let mut result = Self {
             screen: Screen::Commissioning(ui),
             window,
@@ -1017,6 +1070,8 @@ impl D1001Ui {
             full_repaint: false,
             settings: Settings::default(),
             display: DisplayController::new(0),
+            notifications: notifications::Adapter::default(),
+            audio,
             display_state: None,
             swallow_gesture: false,
             rooms_page: false,
@@ -1300,6 +1355,7 @@ impl D1001Ui {
                     }
                 }
                 dashboard::Change::ActionError(entity_id, error) => {
+                    self.show_action_error(&error);
                     if self.details.as_deref() == Some(entity_id.as_str()) {
                         if let Screen::Dashboard(ui) = &self.screen {
                             ui.set_entity_error(error.into());
@@ -1370,6 +1426,23 @@ impl D1001Ui {
                 }
                 dashboard::Change::Updated => self.dashboard_dirty = true,
                 dashboard::Change::Live(command) => self.run_live(&command),
+                dashboard::Change::Notification(delivery) => {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(u64::MAX, |time| time.as_secs());
+                    if let Some(receipt) = self.notifications.receive(
+                        delivery,
+                        now,
+                        board::uptime_ms(),
+                        &mut self.display,
+                    ) {
+                        self.update_display();
+                        self.render_notifications();
+                        if let Some(session) = &self.session {
+                            session.notification_done(receipt);
+                        }
+                    }
+                }
                 dashboard::Change::Settings(applied) => {
                     self.apply_settings(&applied);
                     if let Some(session) = self.session.as_mut() {
@@ -1659,6 +1732,7 @@ impl D1001Ui {
         if let Some(session) = self.session.as_mut() {
             let outcome = session.detail_action(entity_id, key, &argument);
             if let dashboard::Tap::Error(error) = outcome {
+                self.show_action_error(&error);
                 if let Screen::Dashboard(ui) = &self.screen {
                     ui.set_entity_error(error.into());
                 }
@@ -1669,6 +1743,11 @@ impl D1001Ui {
     fn process_ui_actions(&mut self) {
         while let Ok(action) = self.ui_actions.try_recv() {
             match action {
+                dashboard::UiAction::Notification(action) => {
+                    self.notifications.action(action);
+                    self.display.activity(board::uptime_ms());
+                    self.render_notifications();
+                }
                 dashboard::UiAction::SelectRoom(index) => {
                     self.selected_room = self
                         .session
@@ -1678,12 +1757,15 @@ impl D1001Ui {
                     self.dashboard_dirty = true;
                 }
                 dashboard::UiAction::Activate(entity_id) => {
-                    let inspected = self.session.as_mut().and_then(|session| {
-                        match session.tap(&entity_id) {
-                            dashboard::Tap::Inspect(id) => Some(id),
-                            _ => None,
+                    let outcome = self.session.as_mut().map(|session| session.tap(&entity_id));
+                    let inspected = match outcome {
+                        Some(dashboard::Tap::Inspect(id)) => Some(id),
+                        Some(dashboard::Tap::Error(error)) => {
+                            self.show_action_error(&error);
+                            None
                         }
-                    });
+                        _ => None,
+                    };
                     if let Some(id) = inspected {
                         self.details = Some(id.clone());
                         self.request_initial_detail_data(&id);
@@ -1743,6 +1825,9 @@ impl D1001Ui {
                 dashboard::UiAction::Detail(entity_id, key, argument) => {
                     if let Some(session) = self.session.as_mut() {
                         let outcome = session.detail_action(&entity_id, &key, &argument);
+                        if let dashboard::Tap::Error(error) = &outcome {
+                            self.show_action_error(error);
+                        }
                         if let Screen::Dashboard(ui) = &self.screen {
                             ui.set_entity_error(match outcome {
                                 dashboard::Tap::Error(error) => error.into(),
@@ -1825,6 +1910,31 @@ impl D1001Ui {
             session.settings(),
             self.rooms_page,
         );
+        self.render_notifications();
+    }
+
+    fn render_notifications(&mut self) {
+        if let Screen::Dashboard(ui) = &self.screen {
+            let omitted = self
+                .session
+                .as_ref()
+                .map_or(0, dashboard::Session::omitted_entities);
+            self.notifications.render(
+                ui,
+                commissioning::is_german(&self.commissioning),
+                omitted,
+                board::uptime_ms(),
+            );
+        }
+    }
+
+    fn show_action_error(&mut self, message: &str) {
+        self.notifications.action_error(
+            message,
+            commissioning::is_german(&self.commissioning),
+            board::uptime_ms(),
+        );
+        self.render_notifications();
     }
 
     fn show_dashboard(&mut self) -> Result<(), String> {
@@ -1843,6 +1953,10 @@ impl D1001Ui {
         ui.set_rooms_page(false);
         ui.set_network_link("wifi".into());
         ui.set_allow_forget(true);
+        let notification_sender = self.ui_action_sender.clone();
+        notifications::install(&ui, move |action| {
+            let _ = notification_sender.send(dashboard::UiAction::Notification(action));
+        });
         let orientation = self.ui_action_sender.clone();
         ui.on_set_orientation(move |choice| {
             let _ = orientation.send(dashboard::UiAction::Orientation(choice.to_string()));
@@ -2270,6 +2384,16 @@ impl D1001Ui {
         self.update_wifi_list()?;
         self.process_session()?;
         self.process_ui_actions();
+        if self.notifications.expire(board::uptime_ms()) {
+            self.render_notifications();
+        }
+        if let Some(player) = &self.audio {
+            player.apply(self.notifications.audio_tick(
+                &self.settings.notification_audio,
+                board::uptime_ms(),
+                player.busy(),
+            ));
+        }
         slint::platform::update_timers_and_animations();
         self.render()
     }

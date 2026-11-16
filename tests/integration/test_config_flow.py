@@ -69,6 +69,7 @@ def _load_config_flow():
         "AreaSelector",
         "BooleanSelector",
         "EntitySelector",
+        "FileSelector",
         "NumberSelector",
         "SelectSelector",
         "TextSelector",
@@ -77,6 +78,7 @@ def _load_config_flow():
     for name in (
         "AreaSelectorConfig",
         "EntitySelectorConfig",
+        "FileSelectorConfig",
         "NumberSelectorConfig",
         "SelectSelectorConfig",
         "TextSelectorConfig",
@@ -179,6 +181,82 @@ class ProfileSelectorTests(unittest.TestCase):
         labels = {option["value"]: option["label"] for option in german}
         self.assertEqual(labels["default"], "Standard")
         self.assertEqual(labels["garden"], "Garten")
+
+    def test_profile_editor_exposes_twenty_audio_fields_with_localized_builtin_options(self):
+        schema = config_flow._settings_schema(config_flow.DEFAULTS, required=True)
+        fields = {marker.key: field for marker, field in schema.fields.items()}
+        for severity in config_flow.NOTIFICATION_AUDIO_SEVERITIES:
+            for audio_field in config_flow.NOTIFICATION_AUDIO_FIELDS:
+                key = f"notification_audio_{severity}_{audio_field}"
+                self.assertIn(key, fields)
+        mode_key = "notification_audio_info_mode"
+        mode_values = {
+            option["value"]: option["label"]
+            for option in fields[mode_key].config.options
+        }
+        self.assertEqual(set(mode_values), set(config_flow.NOTIFICATION_AUDIO_MODES))
+        sound_key = "notification_audio_alarm_sound"
+        sound_values = {
+            option["value"]: option["label"]
+            for option in fields[sound_key].config.options
+        }
+        self.assertEqual(set(sound_values), set(config_flow.NOTIFICATION_AUDIO_SOUNDS))
+        german = config_flow._settings_schema(config_flow.DEFAULTS, required=True, german=True)
+        german_fields = {marker.key: field for marker, field in german.fields.items()}
+        german_modes = {
+            option["value"]: option["label"]
+            for option in german_fields[mode_key].config.options
+        }
+        german_sounds = {
+            option["value"]: option["label"]
+            for option in german_fields[sound_key].config.options
+        }
+        self.assertEqual(german_modes["interval_until_read"], "Bis zum Lesen wiederholen")
+        self.assertEqual(german_sounds["alarm"], "Alarm")
+
+    def test_profile_editor_collects_audio_fields_into_nested_settings(self):
+        collected = config_flow._collect_settings(
+            {
+                "notification_audio_info_mode": "once",
+                "notification_audio_info_volume": 22.0,
+                "notification_audio_warning_sound": "error",
+                "notification_audio_alarm_interval_s": 90.0,
+            },
+            config_flow.DEFAULTS,
+        )
+        audio = collected["notification_audio"]
+        self.assertEqual(audio["info"], {"mode": "once", "sound": "chime", "volume": 22, "interval_s": 30})
+        self.assertEqual(audio["warning"]["sound"], "error")
+        self.assertEqual(audio["alarm"]["interval_s"], 90)
+
+    def test_profile_sound_choices_include_installed_custom_sounds(self):
+        library = types.SimpleNamespace(
+            options=lambda: ["chime", "success", "custom-1"],
+            labels=lambda: {"custom-1": "Doorbell"},
+        )
+        runtime = types.SimpleNamespace(sound_library=library)
+        audio = {
+            severity: dict(profile)
+            for severity, profile in config_flow.DEFAULTS["notification_audio"].items()
+        }
+        audio["info"]["sound"] = "custom:custom-1"
+        options = config_flow._notification_audio_sound_options(
+            runtime, audio, german=False
+        )
+        labels = {option["value"]: option["label"] for option in options}
+        self.assertEqual(labels["custom:custom-1"], "Doorbell")
+        self.assertEqual(labels["warning"], "Warning")
+        schema = config_flow._settings_schema(
+            {**config_flow.DEFAULTS, "notification_audio": audio},
+            required=True,
+            sound_options=options,
+        )
+        fields = {marker.key: field for marker, field in schema.fields.items()}
+        sound_values = {
+            option["value"]
+            for option in fields["notification_audio_info_sound"].config.options
+        }
+        self.assertIn("custom:custom-1", sound_values)
 
     def test_legacy_json_payload_is_still_importable(self):
         settings = config_flow._collect_settings(

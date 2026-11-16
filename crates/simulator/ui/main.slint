@@ -1,5 +1,7 @@
 import { VirtualKeyboard } from "virtual_keyboard.slint";
 import { Palette } from "palette.slint";
+import { NoticeItem, NotificationLayer, NotificationIndicator } from "notifications.slint";
+export { NoticeItem }
 import "../../../assets/fonts/Inter-Regular.ttf";
 import "../../../assets/fonts/Inter-Medium.ttf";
 import "../../../assets/fonts/Inter-SemiBold.ttf";
@@ -2563,6 +2565,16 @@ component MediaPlayer inherits Rectangle {
 }
 
 export component MainWindow inherits Window {
+    in property <[NoticeItem]> notices;
+    // Adapters opt in after wiring the bounded center. Older firmware keeps its warnings.
+    in property <bool> notifications-managed: false;
+    in property <NoticeItem> notice-preview;
+    in property <bool> has-notice-preview;
+    in-out property <bool> notice-panel-open: false;
+    callback read-notice(string, string);
+    callback remove-notice(string, string);
+    private property <length> header-height: root.height < 360px ? 0px
+        : root.landscape && root.height < 640px ? 60px : root.height < 440px ? 56px : 76px;
     in property <[ResultItem]> media-groups;
     in-out property <int> media-page: 0;
     default-font-family: "Inter";
@@ -2645,7 +2657,6 @@ export component MainWindow inherits Window {
     private property <bool> landscape: self.width > self.height && self.width >= 900px;
     private property <bool> has-selected-room: root.selected-room >= 0 && root.selected-room < root.rooms.length;
     private property <bool> show-favorite-grid: !root.has-selected-room && !root.rooms-page && root.home-view != "rooms" && root.favorites.length > 0;
-    private property <bool> show-page-heading: !root.has-selected-room && (root.home-view != "mixed" || root.rooms-page);
     private property <bool> show-room-grid: !root.has-selected-room && root.rooms.length > 0 && (root.home-view == "rooms" || root.rooms-page || root.home-view == "mixed");
     private property <bool> show-empty-state: root.has-selected-room
         ? root.tiles.length == 0
@@ -2741,26 +2752,34 @@ export component MainWindow inherits Window {
         padding-top: 0px;
 
         if root.height >= 360px: HorizontalLayout {
-            height: root.height < 440px ? 56px : 76px;
+            height: root.header-height;
             spacing: 12px;
             if root.width >= 420px: Text {
                 text: root.has-selected-room ? root.rooms[root.selected-room].name
-                    : root.rooms-page || root.home-view == "rooms" ? (root.german ? "Räume" : "Rooms")
-                    : root.home-view == "favorites" ? (root.german ? "Favoriten" : "Favorites")
+                    : root.rooms-page || root.home-view == "rooms" || (root.home-view == "mixed" && root.favorites.length == 0) ? (root.german ? "Räume" : "Rooms")
+                    : root.home-view == "favorites" || (root.home-view == "mixed" && root.rooms.length == 0) ? (root.german ? "Favoriten" : "Favorites")
                     : (root.german ? "Zuhause" : "Home");
+                min-width: 0px;
+                horizontal-stretch: 1;
+                overflow: elide;
                 font-size: 24px;
                 font-weight: 600;
                 color: Palette.text;
                 vertical-alignment: center;
             }
-            Rectangle { horizontal-stretch: 1; }
-            if root.rooms-page: HomeButton {
+            if root.width < 420px: Rectangle { horizontal-stretch: 1; }
+            if (root.rooms-page && !root.has-selected-room) || (root.has-selected-room && !landscape && root.height < 440px): HomeButton {
                 width: 56px; german: root.german; dark-mode: root.dark-mode;
                 chosen => { root.go-home(); }
             }
-            if root.home-view == "favorites" && !root.rooms-page: NavigationButton {
+            if root.home-view == "favorites" && !root.rooms-page && !root.has-selected-room: NavigationButton {
                 label: root.german ? "Räume" : "Rooms";
                 chosen => { root.show-rooms(); }
+            }
+            if root.notices.length > 0: NotificationIndicator {
+                count: root.notices.length; german: root.german;
+                urgent: root.notice-preview.severity == "alarm" || root.notice-preview.severity == "error";
+                clicked => { root.notice-panel-open = true; root.inspect-status = false; root.activity(); }
             }
             if root.network-link != "" && root.width >= 600px: Rectangle {
                 width: 28px;
@@ -2809,16 +2828,13 @@ export component MainWindow inherits Window {
             }
         }
 
-        if root.omitted-entities > 0: Text {
+        if !root.notifications-managed && root.omitted-entities > 0: Text {
             text: root.german ? root.omitted-entities + " Entitäten nicht angezeigt. Auswahl in Home Assistant eingrenzen."
                 : root.omitted-entities + " entities not shown. Refine the selection in Home Assistant.";
             color: Palette.warning; font-size: 18px; wrap: word-wrap;
         }
-        if !root.connection-ready || root.management-degraded: Text {
-            text: root.connection-text;
-            color: Palette.warning;
-            font-size: 18px;
-            wrap: word-wrap;
+        if !root.notifications-managed && (!root.connection-ready || root.management-degraded): Text {
+            text: root.connection-text; color: Palette.warning; font-size: 18px; wrap: word-wrap;
         }
 
         if landscape: HorizontalLayout {
@@ -2872,7 +2888,7 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 horizontal-stretch: 1;
                 max-width: root.width;
-                spacing: 14px;
+                spacing: root.height < 640px ? 12px : 14px;
                 if root.has-selected-room: RoomCategoryBar {
                     german: root.german;
                     has-lighting: root.lighting-tiles.length > 0;
@@ -2880,7 +2896,7 @@ export component MainWindow inherits Window {
                     has-media: root.media-tiles.length > 0;
                     selected <=> root.room-category;
                 }
-                if root.home-view == "mixed" && root.show-favorite-grid: Text {
+                if root.home-view == "mixed" && root.show-favorite-grid && root.show-room-grid: Text {
                     text: root.german ? "Favoriten" : "Favorites";
                     height: 28px;
                     color: Palette.subtle;
@@ -2916,12 +2932,12 @@ export component MainWindow inherits Window {
                     gap: 14px;
                     dark-mode: root.dark-mode;
                     german: root.german;
-                    max-height: root.home-view == "mixed" ? min(root.height * 0.42, root.favorite-row-count * 142px) : root.height;
+                    max-height: root.home-view == "mixed" && root.show-room-grid ? min(root.height * 0.42, root.favorite-row-count * 142px) : root.height;
                     activate(id) => { root.activate-entity(id); }
                     request-details(id) => { root.request-details(id); }
                     activity => { root.activity(); }
                 }
-                if root.home-view == "mixed" && root.show-room-grid: Text {
+                if root.home-view == "mixed" && root.show-room-grid && root.show-favorite-grid: Text {
                     height: 28px;
                     text: root.german ? "Räume" : "Rooms";
                     color: Palette.subtle;
@@ -2976,7 +2992,7 @@ export component MainWindow inherits Window {
                 has-media: root.media-tiles.length > 0;
                 selected <=> root.room-category;
             }
-            if root.home-view == "mixed" && root.show-favorite-grid: Text {
+            if root.home-view == "mixed" && root.show-favorite-grid && root.show-room-grid: Text {
                 text: root.german ? "Favoriten" : "Favorites";
                 height: 28px;
                 color: Palette.subtle;
@@ -3012,12 +3028,12 @@ export component MainWindow inherits Window {
                 gap: 14px;
                 dark-mode: root.dark-mode;
                 german: root.german;
-                max-height: root.home-view == "mixed" ? min(root.height * 0.42, root.favorite-row-count * 140px) : root.height;
+                max-height: root.home-view == "mixed" && root.show-room-grid ? min(root.height * 0.42, root.favorite-row-count * 140px) : root.height;
                 activate(id) => { root.activate-entity(id); }
                 request-details(id) => { root.request-details(id); }
                 activity => { root.activity(); }
             }
-            if root.home-view == "mixed" && root.show-room-grid: Text {
+            if root.home-view == "mixed" && root.show-room-grid && root.show-favorite-grid: Text {
                 height: 28px;
                 text: root.german ? "Räume" : "Rooms";
                 color: Palette.subtle;
@@ -3573,9 +3589,9 @@ export component MainWindow inherits Window {
             root.forget-armed = false;
         }
     }
-    if !boot-screen && (inspect-status || command-warning): Rectangle {
+    if !boot-screen && (inspect-status || (!root.notifications-managed && command-warning)): Rectangle {
         x: parent.width - self.width - 14px;
-        y: root.height < 360px ? 14px : root.height < 440px ? 62px : 82px;
+        y: root.header-height + 6px;
         width: min(parent.width - 28px, message.preferred-width + 24px);
         height: 48px;
         background: Palette.soft;
@@ -3591,7 +3607,7 @@ export component MainWindow inherits Window {
     }
     if !boot-screen && inspect-status && allow-forget: Rectangle {
         x: parent.width - self.width - 14px;
-        y: (root.height < 360px ? 14px : root.height < 440px ? 62px : 82px) + 56px;
+        y: root.header-height + 62px;
         width: min(parent.width - 28px, 440px);
         height: min(card-content.preferred-height, parent.height - self.y - 14px);
         border-radius: 18px;
@@ -3761,6 +3777,21 @@ export component MainWindow inherits Window {
                 }
             }
         }
+    }
+    if !root.boot-screen && root.pairing-stage == "" && !root.details-open && root.height < 360px && (root.has-selected-room || root.rooms-page): HomeButton {
+        x: 12px; y: parent.height - self.height - 12px;
+        width: 56px; german: root.german; dark-mode: root.dark-mode;
+        chosen => { root.go-home(); }
+    }
+    if !root.boot-screen && root.pairing-stage == "": NotificationLayer {
+        width: parent.width; height: parent.height;
+        items: root.notices; preview: root.notice-preview; has-preview: root.has-notice-preview;
+        german: root.german; panel-open <=> root.notice-panel-open;
+        top-inset: root.header-height + 8px;
+        floating-indicator: root.height < 360px || (root.details-open && (root.details-data.control == "media" || root.details-data.control == "climate") && root.use-entity-controls);
+        read(origin, id) => { root.read-notice(origin, id); }
+        remove(origin, id) => { root.remove-notice(origin, id); }
+        activity => { root.activity(); }
     }
     if !boot-screen && show-clock: Rectangle {
         background: #07131b;
