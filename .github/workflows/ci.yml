@@ -84,6 +84,26 @@ jobs:
     permissions:
       contents: read
 
+  hassfest:
+    name: Hassfest
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Validate the Home Assistant integration
+        uses: home-assistant/actions/hassfest@86d4564712fa02543c808e3a693dd04f9d3f8361 # master
+
+  hacs:
+    name: HACS
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate the HACS repository
+        uses: hacs/action@1ebf01c408f29afcb6406bd431bc98fd8cbb15aa # main
+        with:
+          category: integration
+          comment: false
+
   commit-hygiene:
     name: Commit hygiene
     if: github.event_name == 'pull_request'
@@ -150,7 +170,7 @@ jobs:
   ci-success:
     name: CI Success
     if: always()
-    needs: [quality, commit-hygiene, host, p4-build]
+    needs: [quality, commit-hygiene, host, p4-build, hassfest, hacs]
     runs-on: ubuntu-24.04
     steps:
       - name: Require repository checks and applicable hygiene checks
@@ -158,11 +178,15 @@ jobs:
           QUALITY: ${{ needs.quality.result }}
           HOST: ${{ needs.host.result }}
           P4: ${{ needs.p4-build.result }}
+          HASSFEST: ${{ needs.hassfest.result }}
+          HACS: ${{ needs.hacs.result }}
           HOST_REQUIRED: ${{ needs.quality.outputs.host }}
           HYGIENE: ${{ needs.commit-hygiene.result }}
           EVENT: ${{ github.event_name }}
         run: |
           test "$QUALITY" = success
+          test "$HASSFEST" = success
+          test "$HACS" = success
           if [ "$HOST_REQUIRED" = true ]; then
             test "$HOST" = success
             test "$P4" = success

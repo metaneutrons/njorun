@@ -127,6 +127,8 @@ jobs:
             --hardware-revision "$REVISION" --partition-layout d1001-32m-2xota15 \
             --version "$VERSION" --channel "$CHANNEL" --source-commit "$COMMIT" \
             --out "$RUNNER_TEMP/release"
+          uv run --locked --no-dev python scripts/release/hacs.py build \
+            --version "$VERSION" --out "$RUNNER_TEMP/release/njorun.zip"
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -137,6 +139,20 @@ jobs:
           set -euo pipefail
           flags=()
           if [ "$CHANNEL" = beta ]; then flags+=(--prerelease); fi
-          gh release create "v$VERSION" --target "$COMMIT" --title "Njörun firmware $VERSION" \
-            --notes "Channel: $CHANNEL. Source commit $COMMIT. Verify manifest.json with manifest.json.sig as described in docs/protocols/003-firmware-manifest.md." \
+          gh release create "v$VERSION" --target "$COMMIT" --title "Njörun $VERSION" \
+            --notes "Channel: $CHANNEL. Source commit $COMMIT. This release contains the HACS integration archive and signed D1001 firmware. Verify manifest.json with manifest.json.sig as described in docs/protocols/003-firmware-manifest.md." \
             "${flags[@]}" "$RUNNER_TEMP"/release/*
+      - name: Verify the published HACS asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/published"
+          gh release download "v$VERSION" --pattern njorun.zip --dir "$RUNNER_TEMP/published"
+          cmp "$RUNNER_TEMP/release/njorun.zip" "$RUNNER_TEMP/published/njorun.zip"
+          uv run --locked --no-dev python scripts/release/hacs.py verify \
+            --version "$VERSION" --archive "$RUNNER_TEMP/published/njorun.zip"
+          target=$(gh release view "v$VERSION" --json targetCommitish --jq .targetCommitish)
+          test "$target" = "$COMMIT"

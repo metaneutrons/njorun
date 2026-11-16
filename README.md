@@ -29,6 +29,29 @@ JC1060P470C-I-W-Y is a later port. Planned capabilities include a native
 touchscreen interface, a dedicated Home Assistant integration, and signed
 firmware updates with automatic rollback.
 
+## Home Assistant integration
+
+The Njörun integration is prepared for installation through HACS. Until the
+first public release exists, add this repository only for development testing;
+the default branch is deliberately not offered as an installable version.
+
+[![Open this repository in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=metaneutrons&repository=njorun&category=integration)
+
+After a release is published:
+
+1. Open the link above, or add `metaneutrons/njorun` as an Integration custom
+   repository in HACS.
+2. Install **Njörun**, restart Home Assistant, then choose **Settings → Devices
+   & services → Add integration → Njörun**.
+3. Follow the guided panel enrollment. Njörun uses one integration entry to
+   manage all enrolled panels.
+
+Each GitHub release carries `njorun.zip`, containing only the integration files
+and a manifest version equal to the release tag. Firmware assets remain separate.
+The release workflow builds and verifies the archive reproducibly; it never
+packages local caches or untracked files. A HACS default-store listing is a later
+submission after the first stable release and is not implied by this setup.
+
 ## Project plan
 
 The [embedded Home Assistant blueprint](docs/plans/001-embedded-ha-blueprint.md)

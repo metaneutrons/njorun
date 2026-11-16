@@ -12,9 +12,11 @@ files = subprocess.check_output(
 errors = []
 required = ["README.md", "LICENSE", "SECURITY.md", "CONTRIBUTING.md", ".editorconfig",
             ".gitignore", ".github/CODEOWNERS", ".github/dependabot.yml",
+            ".github/workflows/hacs.yml", "hacs.json",
             "docs/plans/001-embedded-ha-blueprint.md", "docs/repository-standards.md",
             "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "deny.toml",
-            "LICENSES/README.md", "LICENSES/Apache-2.0.txt"]
+            "LICENSES/README.md", "LICENSES/Apache-2.0.txt",
+            "scripts/release/hacs.py"]
 for name in required:
     if not (root / name).is_file():
         errors.append(f"Missing required file: {name}")

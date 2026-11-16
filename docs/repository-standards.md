@@ -50,7 +50,7 @@ merging. Release tags are immutable. No code support is inferred from these chec
 | ESP-IDF toolchain pins, FFI unsafe boundaries and hardware qualification | M0, before embedded code is integrated |
 | Host component selection and conservative unknown-change handling | Active; embedded lanes must be added with their components |
 | Python dependency lock, lint/model tests and real HA scenario | Verified in [Linux CI](https://github.com/metaneutrons/njorun/actions/runs/41977188586) |
-| HACS/hassfest packaging validation | Still required before integration publication |
+| HACS/hassfest packaging validation | Active in required CI and daily drift validation; deterministic release archive has local positive and negative tests |
 | Stable release-please publication from main, manual promotion of qualified commits from protected develop to versioned beta prereleases, protected release environments, restricted App authentication, signed OTA metadata and firmware | M3/M4, before any release tag |
 | SBOM, keyless distribution signatures, attestations, clean-install qualification, staged release and published-byte readback | M4, before publication |
 
@@ -62,7 +62,10 @@ No release environment is needed until publication is implemented; credentials
 must then live only in the protected environment. Firmware signature verification
 on the device is separate from GitHub attestations.
 
-The inactive [release workflow](releasing.md) builds, signs and publishes firmware once the owner has created the signing key.
+The inactive [release workflow](releasing.md) builds and verifies the HACS archive,
+then builds, signs and publishes firmware once the owner has created the signing key.
+The first prerelease remains the required publication-path qualification; no
+release or HACS default-store submission has been made.
 
 Use the [blueprint](plans/001-embedded-ha-blueprint.md#public-repository-standard)
 and its linked milestone issues for acceptance. This document records application

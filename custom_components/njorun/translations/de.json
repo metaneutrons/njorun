@@ -188,7 +188,7 @@
       },
       "remote_logging": {
         "title": "Fernprotokollierung",
-        "description": "Jedes Tablet sendet seine Protokolleinträge an diesen Grafana-Loki-Server, auch das Protokoll vor einem unsauberen Neustart. Gib die Serveradresse ein, zum Beispiel `https://loki.example.org`. Leer lassen schaltet es aus. Tokens, WLAN-Passwörter und Codes werden vor dem Senden entfernt.",
+        "description": "Jedes Tablet sendet seine Protokolleinträge an diesen Grafana-Loki-Server, auch das Protokoll vor einem unsauberen Neustart. Gib die HTTPS-Serveradresse ein. Leer lassen schaltet es aus. Tokens, WLAN-Passwörter und Codes werden vor dem Senden entfernt.",
         "data": {
           "log_sink": "Loki-Adresse"
         }
@@ -276,7 +276,7 @@
     },
     "error": {
       "invalid_configuration": "Die Aktion oder die Einstellungen sind ungültig. Lade die Integration neu und versuche es erneut.",
-      "invalid_log_sink": "Gib eine http- oder https-Adresse ohne Benutzername, Passwort oder Parameter ein, zum Beispiel https://loki.example.org.",
+      "invalid_log_sink": "Gib eine gültige HTTP- oder HTTPS-Serveradresse ohne Benutzername, Passwort, Abfrageparameter oder Fragment ein.",
       "invalid_network": "Die Netzwerkeinstellungen sind ungültig.",
       "invalid_ssid": "Der WLAN-Name muss 1 bis 32 Bytes ohne Steuerzeichen lang sein.",
       "invalid_password": "Das Passwort muss 8 bis 63 Zeichen oder 64 Hexziffern haben.",
