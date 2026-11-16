@@ -143,6 +143,8 @@ class ProfileSelectorTests(unittest.TestCase):
         self.assertIsInstance(fields["room_order"], selector_stubs.AreaSelector)
         self.assertIsInstance(fields["increased_contrast"], selector_stubs.BooleanSelector)
         self.assertIsInstance(fields["reduced_motion"], selector_stubs.BooleanSelector)
+        self.assertIsInstance(fields["intercom_camera"], selector_stubs.EntitySelector)
+        self.assertEqual(fields["intercom_camera"].config.domain, "camera")
 
     def test_palette_selectors_expose_only_the_five_supported_choices(self):
         schema = config_flow._settings_schema(config_flow.DEFAULTS, required=True)

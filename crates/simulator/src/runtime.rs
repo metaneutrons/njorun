@@ -65,6 +65,7 @@ impl Live {
             free_heap: 0,
             reset_reason: ResetReason::PowerOn,
             backlight: self.backlight,
+            audio: None,
         }
     }
 
@@ -81,8 +82,8 @@ impl Live {
             .as_secs();
         let result = match self.gate.accept(message, now, &session.live) {
             Ok(command) => {
-                if let Action::Backlight { on, brightness } = command.action {
-                    self.backlight = self.backlight.after(on, brightness);
+                if let Action::Backlight { on, brightness } = &command.action {
+                    self.backlight = self.backlight.after(*on, *brightness);
                 }
                 Some(result_message(&command.command_id, Ok(())))
             }

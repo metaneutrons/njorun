@@ -2,8 +2,17 @@
 set -euo pipefail
 
 EXPERIMENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+BUILD_VARIANT="${NJORUN_BUILD_VARIANT:-main}"
+case "$BUILD_VARIANT" in
+    main) OUTPUT_SUFFIX="" ;;
+    recovery) OUTPUT_SUFFIX="-recovery" ;;
+    *) echo "Unknown build variant: $BUILD_VARIANT" >&2; exit 2 ;;
+esac
 REPO_ROOT="$(cd "$EXPERIMENT_DIR/../.." && pwd -P)"
 BUILD_ROOT="$REPO_ROOT/target/build/p4-build"
+if [[ "$BUILD_VARIANT" == "recovery" ]]; then
+    EXPERIMENT_DIR="$REPO_ROOT/experiments/recovery-build"
+fi
 IDF_DIR="$BUILD_ROOT/esp-idf"
 RUST_TOOLCHAIN="nightly-2026-09-18"
 IDF_COMMIT="fff9895c82d744c7237be8847347bdd1b07c6643"
@@ -56,14 +65,14 @@ if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--clean" ) ]]; then
 fi
 
 if [[ "${1:-}" == "--clean" ]]; then
-    "$PYTHON3" - "$HOST_BUILD_DIR" <<'PY'
+    "$PYTHON3" - "$HOST_BUILD_DIR" "$OUTPUT_SUFFIX" <<'PY'
 import shutil
 import sys
 from pathlib import Path
 
 build_dir = Path(sys.argv[1]).resolve()
 for name in ("cargo", "sdkconfig"):
-    path = build_dir / name
+    path = build_dir / (name + sys.argv[2])
     if path.is_dir() and not path.is_symlink():
         shutil.rmtree(path)
     elif path.exists() or path.is_symlink():
@@ -130,11 +139,11 @@ export IDF_TOOLS_PATH
 export ESP_IDF_VERSION=6.1.0
 export MCU=esp32p4
 export ESP_IDF_TOOLS_INSTALL_DIR=fromenv
-export ESP_IDF_SDKCONFIG="$HOST_BUILD_DIR/sdkconfig"
+export ESP_IDF_SDKCONFIG="$HOST_BUILD_DIR/sdkconfig$OUTPUT_SUFFIX"
 export IDF_PYTHON_CHECK_CONSTRAINTS=1
 export PIP_CACHE_DIR="$HOST_BUILD_DIR/pip-cache"
 export CARGO_WORKSPACE_DIR="$EXPERIMENT_DIR"
-export CARGO_TARGET_DIR="$HOST_BUILD_DIR/cargo"
+export CARGO_TARGET_DIR="$HOST_BUILD_DIR/cargo$OUTPUT_SUFFIX"
 export CARGO_INCREMENTAL=0
 export IDF_PYTHON_ENV_PATH="$IDF_TOOLS_PATH/python_env/idf6.1_py${EXPECTED_PYTHON_MAJOR_MINOR}_env"
 
@@ -234,7 +243,7 @@ if [[ ! -x "$HOST_BUILD_DIR/tooling/bin/ldproxy" ]]; then
     CARGO_TARGET_DIR="$HOST_BUILD_DIR/ldproxy-target" cargo +"$RUST_TOOLCHAIN" install \
         --locked --version 0.3.5 --root "$HOST_BUILD_DIR/tooling" ldproxy
 fi
-export CARGO_TARGET_DIR="$HOST_BUILD_DIR/cargo"
+export CARGO_TARGET_DIR="$HOST_BUILD_DIR/cargo$OUTPUT_SUFFIX"
 
 actual_idf_version="$("$IDF_PYTHON_ENV_PATH/bin/python" "$IDF_PATH/tools/idf.py" --version)"
 if [[ "$actual_idf_version" != "ESP-IDF v6.1" ]]; then
@@ -251,6 +260,7 @@ cargo +"$RUST_TOOLCHAIN" fetch --locked
 # Slint 1.18.1's no_std path sampler resolves the unavailable inherent
 # f32::rem_euclid instead of num_traits::Euclid. Patch only the exact pinned
 # source after Cargo has verified and unpacked it; fail closed on any drift.
+if [[ "$BUILD_VARIANT" == "main" ]]; then
 "$PYTHON3" - "$CARGO_HOME" <<'PY'
 import sys
 from pathlib import Path
@@ -273,5 +283,7 @@ if original in source:
 elif patched not in source:
     raise SystemExit(f"Unexpected Slint path sampler source: {path}")
 PY
+
+fi
 
 cargo +"$RUST_TOOLCHAIN" build --locked --release -Zbuild-std=std,panic_abort --target "$TARGET"

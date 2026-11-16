@@ -171,7 +171,15 @@ pub fn session_start_request(binding_id: &str) -> Value {
 }
 
 /// The live parts of decision D6 that a session can negotiate.
-pub const LIVE_PARTS: [&str; 5] = ["wake", "backlight", "telemetry", "notifications", "sounds"];
+pub const LIVE_PARTS: [&str; 7] = [
+    "wake",
+    "backlight",
+    "telemetry",
+    "notifications",
+    "sounds",
+    "audio",
+    "video",
+];
 
 /// Reads the `live` list of an `njorun/session_subscribe` result.
 ///

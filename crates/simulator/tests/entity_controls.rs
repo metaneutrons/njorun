@@ -363,6 +363,9 @@ fn details(tile: &EntityTile) -> DetailsItem {
         actions: ModelRc::default(),
         camera_image: slint::Image::default(),
         camera_loading: false,
+        intercom_available: false,
+        intercom_active: false,
+        intercom_pending: false,
     }
 }
 

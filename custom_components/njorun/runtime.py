@@ -63,9 +63,11 @@ from .live import (
     RESULT_TIMEOUT,
     parse_command_result,
     parse_telemetry,
+    valid_audio_command,
     valid_backlight,
     valid_dismiss_notification,
     valid_notification,
+    valid_video_command,
 )
 from .network import NetworkError, build_network_message, parse_network_result
 from .network_store import UNSET, NetworkSettings
@@ -191,6 +193,9 @@ class NjorunRuntime:
         # The optional custom sound library is initialized by async_setup_entry.
         self.sound_library: Any = None
         self._asset_tasks: set[asyncio.Task] = set()
+        # Ephemeral camera WebRTC/PCM bridge, installed during entry setup.
+        self.intercom: Any = None
+        self.video: Any = None
         self.completed_operations: set[str] = set()
         # Tablets asking to be paired, by tablet ID; memory only, the tablet re-announces.
         self.announcements: dict[str, dict[str, Any]] = {}
@@ -332,16 +337,21 @@ class NjorunRuntime:
         adder = self.entity_adders.get(platform)
         if adder is None:
             return
+        from . import assist_satellite as assist_satellite_platform
         from . import button as button_platform
         from . import light as light_platform
+        from . import media_player as media_player_platform
         from . import number as number_platform
         from . import notify as notify_platform
         from . import select as select_platform
         from . import sensor as sensor_platform
+        from . import siren as siren_platform
         from . import switch as switch_platform
         from . import update as update_platform
 
-        if platform == "select":
+        if platform == "assist_satellite":
+            entities = assist_satellite_platform.create_entities(self, tablet_id)
+        elif platform == "select":
             entities = select_platform.create_entities(self, tablet_id)
         elif platform == "switch":
             entities = switch_platform.create_entities(self, tablet_id)
@@ -355,6 +365,10 @@ class NjorunRuntime:
             entities = notify_platform.create_entities(self, tablet_id)
         elif platform == "sensor":
             entities = sensor_platform.create_entities(self, tablet_id)
+        elif platform == "media_player":
+            entities = media_player_platform.create_entities(self, tablet_id)
+        elif platform == "siren":
+            entities = siren_platform.create_entities(self, tablet_id)
         elif platform == "update":
             entities = update_platform.create_entities(self, tablet_id)
         else:
@@ -866,6 +880,7 @@ class NjorunRuntime:
         }
         # The capabilities of decision D8 are optional: older firmware omits them.
         reported: dict[str, Any] | None = None
+        video_offered = False
         if isinstance(payload, dict) and "capabilities" in payload:
             payload = dict(payload)
             try:
@@ -873,6 +888,11 @@ class NjorunRuntime:
             except ConfigurationError as err:
                 self._close_session(session_id)
                 raise RuntimeError("Tablet confirmation carries invalid capabilities") from err
+            # Video is a negotiated session extension. Keep durable capabilities
+            # readable by integrations installed before preview support existed.
+            if "video" in reported.get("live", ()):
+                video_offered = self.video is not None
+                reported["live"] = [part for part in reported["live"] if part != "video"]
         if payload != expected:
             self._close_session(session_id)
             raise RuntimeError("Tablet confirmation does not match this binding")
@@ -907,7 +927,8 @@ class NjorunRuntime:
             "capabilities", {}
         )
         session.offered = tuple(
-            part for part in LIVE_PARTS if part in reported.get("live", ())
+            part for part in LIVE_PARTS
+            if (video_offered if part == "video" else part in reported.get("live", ()))
         )
         session.ota = "ota" in reported
         session.network = "network" in reported
@@ -1518,6 +1539,12 @@ class NjorunRuntime:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._asset_tasks.clear()
+        if (video := getattr(self, "video", None)) is not None:
+            await video.close()
+            self.video = None
+        if (intercom := getattr(self, "intercom", None)) is not None:
+            await intercom.close()
+            self.intercom = None
         for session_id in tuple(self.sessions):
             self._close_session(session_id, close_reason="unloaded")
         self.pending_operations.clear()
@@ -1680,6 +1707,8 @@ class NjorunRuntime:
             "sound_chunk": "sounds",
             "sound_commit": "sounds",
             "sound_delete": "sounds",
+            "audio": "audio",
+            "video": "video",
         }.get(name)
         if part is None or part not in session.offered:
             raise RuntimeError("The tablet does not support this command")
@@ -1691,6 +1720,10 @@ class NjorunRuntime:
             name == "dismiss_notification" and not valid_dismiss_notification(value)
         ) or (
             name.startswith("sound_") and not _valid_sound_command(name, value)
+        ) or (
+            name == "audio" and not valid_audio_command(value)
+        ) or (
+            name == "video" and not valid_video_command(value)
         ):
             raise RuntimeError("Invalid command value")
         if len(session.pending_commands) >= MAX_PENDING_COMMANDS:

@@ -2,7 +2,7 @@
 //! `AppCore`, turns taps into service calls and renders rooms and tiles into Slint.
 
 use std::collections::HashMap;
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use njorun_app_core::presentation::{
@@ -23,7 +23,7 @@ use crate::generated::{
 };
 #[path = "../../../crates/simulator/src/control_adapter.rs"]
 pub(crate) mod control_adapter;
-use crate::ha::{self, CameraFrame, Command, Event};
+use crate::ha::{self, CameraFrame, Command, Event, IntercomState, VideoFrame};
 use crate::management;
 use crate::store::HomeAssistantSession;
 use njorun_app_core::settings::{AppliedSettings, Settings};
@@ -43,6 +43,8 @@ pub(crate) enum Change {
     /// Daylight changed; the automatic theme may switch.
     Theme,
     Camera(String, Result<CameraFrame, String>),
+    Intercom(Result<IntercomState, String>),
+    VideoFailed(u32),
     ActionResult(String, serde_json::Value),
     ActionError(String, String),
     MediaQueryResult(String, i32, serde_json::Value),
@@ -90,6 +92,8 @@ pub(crate) enum Tap {
 pub(crate) struct Session {
     core: AppCore,
     events: Receiver<Event>,
+    video_frames: Receiver<VideoFrame>,
+    video_supported: bool,
     commands: Sender<Command>,
     deadlines: HashMap<String, (Instant, Deadline)>,
     seen_snapshot: bool,
@@ -111,13 +115,22 @@ impl Session {
     ) -> Result<Self, String> {
         let (command_sender, command_receiver) = channel();
         let (event_sender, event_receiver) = channel();
-        ha::spawn(session, access_token, command_receiver, event_sender)
-            .map_err(|error| format!("could not start Home Assistant session: {error}"))?;
+        let (frame_sender, video_frames) = sync_channel(1);
+        ha::spawn(
+            session,
+            access_token,
+            command_receiver,
+            event_sender,
+            frame_sender,
+        )
+        .map_err(|error| format!("could not start Home Assistant session: {error}"))?;
         let mut core = AppCore::default();
         core.set_connection(ConnectionStatus::Synchronizing);
         Ok(Self {
             core,
             events: event_receiver,
+            video_frames,
+            video_supported: false,
             commands: command_sender,
             deadlines: HashMap::new(),
             seen_snapshot: false,
@@ -143,6 +156,41 @@ impl Session {
         self.commands
             .send(Command::FetchThumbnail { index, path })
             .is_ok()
+    }
+
+    pub(crate) fn intercom(&self, start: bool) -> bool {
+        self.commands.send(Command::Intercom(Some(start))).is_ok()
+    }
+
+    pub(crate) fn intercom_status(&self) -> bool {
+        self.commands.send(Command::Intercom(None)).is_ok()
+    }
+
+    pub(crate) fn start_video(&self, request_id: u32, camera: &str, talkback: bool) -> bool {
+        self.video_supported
+            && self
+                .commands
+                .send(Command::StartVideo {
+                    request_id,
+                    camera: camera.to_owned(),
+                    talkback,
+                })
+                .is_ok()
+    }
+
+    pub(crate) fn stop_video(&self, request_id: u32) {
+        let _ = self.commands.send(Command::StopVideo(request_id));
+    }
+
+    pub(crate) fn video_frame(&self) -> Option<VideoFrame> {
+        self.video_frames.try_recv().ok()
+    }
+
+    pub(crate) fn can_watch(&self, id: &str) -> bool {
+        self.video_supported
+            && self.core.dashboard().entity(id).is_some_and(|tile| {
+                tile.domain == EntityDomain::Camera && !tile.is_stale && tile.is_available()
+            })
     }
 
     pub(crate) const fn omitted_entities(&self) -> usize {
@@ -288,6 +336,7 @@ impl Session {
                     }
                 },
                 Event::Offline(problem) => {
+                    self.video_supported = false;
                     self.core.set_connection(ConnectionStatus::Offline);
                     self.deadlines.clear();
                     self.problem = Some(problem);
@@ -304,6 +353,12 @@ impl Session {
                 } => {
                     changes.push(Change::Thumbnail(index, path, result));
                 }
+                Event::Intercom(result) => changes.push(Change::Intercom(result)),
+                Event::VideoSupport(supported) => {
+                    self.video_supported = supported;
+                    changes.push(Change::Updated);
+                }
+                Event::VideoFailed(id) => changes.push(Change::VideoFailed(id)),
                 Event::UtcOffset(offset) => self.utc_offset = Some(offset),
                 Event::Settings(applied) => changes.push(Change::Settings(applied)),
                 Event::Live(command) => changes.push(Change::Live(command)),
@@ -498,6 +553,8 @@ pub(crate) fn render(
     management: Option<&management::Status>,
     settings: &Settings,
     rooms_page: bool,
+    intercom_active: bool,
+    intercom_pending: bool,
 ) {
     let rooms: Vec<RoomItem> = dashboard
         .rooms
@@ -601,7 +658,15 @@ pub(crate) fn render(
     }
     ui.set_entity_image(camera.image.cloned().unwrap_or_default());
     ui.set_details_data(detail_tile.map_or_else(empty_details, |tile| {
-        detail_item(tile, settings, german, utc_offset, camera)
+        detail_item(
+            tile,
+            settings,
+            german,
+            utc_offset,
+            camera,
+            intercom_active,
+            intercom_pending,
+        )
     }));
     ui.set_details_open(detail_tile.is_some());
     control_adapter::render(ui, detail_tile, german);
@@ -770,6 +835,8 @@ fn detail_item(
     german: bool,
     utc_offset: Option<i32>,
     camera: &CameraView,
+    intercom_active: bool,
+    intercom_pending: bool,
 ) -> DetailsItem {
     let reason = match tile.action_feedback.as_ref() {
         Some(ActionFeedback::Rejected { reason }) => reason.clone(),
@@ -853,6 +920,10 @@ fn detail_item(
         )),
         camera_image: camera.image.cloned().unwrap_or_default(),
         camera_loading: camera.loading,
+        intercom_available: tile.domain == EntityDomain::Camera
+            && settings.intercom_camera == tile.entity_id,
+        intercom_active,
+        intercom_pending,
     }
 }
 
@@ -885,5 +956,8 @@ fn empty_details() -> DetailsItem {
         actions: ModelRc::default(),
         camera_image: slint::Image::default(),
         camera_loading: false,
+        intercom_available: false,
+        intercom_active: false,
+        intercom_pending: false,
     }
 }

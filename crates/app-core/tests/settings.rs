@@ -135,6 +135,25 @@ fn old_records_get_camera_motion_defaults() {
 }
 
 #[test]
+fn intercom_camera_is_explicit_and_legacy_records_disable_it() {
+    let mut settings = Settings {
+        intercom_camera: "camera.front_door".into(),
+        ..Settings::default()
+    };
+    assert!(settings.is_valid(&["portrait"]));
+    settings.intercom_camera = "light.front_door".into();
+    assert!(!settings.is_valid(&["portrait"]));
+
+    let mut stored = serde_json::to_value(Settings::default()).expect("defaults");
+    stored
+        .as_object_mut()
+        .expect("object")
+        .remove("intercom_camera");
+    let decoded: Settings = serde_json::from_value(stored).expect("legacy record");
+    assert_eq!(decoded.intercom_camera, "");
+}
+
+#[test]
 fn split_palettes_fall_back_to_legacy_and_keep_high_contrast() {
     let mut legacy = serde_json::to_value(Settings::default()).expect("defaults");
     legacy["color_scheme"] = "warm".into();

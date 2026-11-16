@@ -66,6 +66,18 @@ LIVE_CAPABILITIES = {
     "brightness": True,
     "live": ["wake", "backlight", "telemetry"],
 }
+LIVE_AUDIO_CAPABILITIES = {
+    **LIVE_CAPABILITIES,
+    "live": ["wake", "backlight", "telemetry", "audio"],
+    "audio": {
+        "input_channels": 2,
+        "output_channels": 1,
+        "duplex": True,
+        "sample_rates": [16000],
+        "formats": ["pcm_s16le"],
+        "signals": ["doorbell", "emergency"],
+    },
+}
 
 
 class _Noise:
@@ -169,6 +181,26 @@ class MessageTests(unittest.TestCase):
         for message in FIXTURE["telemetry"]["invalid"]:
             self.assertIsNone(live.parse_telemetry(message), message)
 
+    def test_audio_telemetry_is_optional_and_strict(self):
+        audio = {
+            "input_enabled": True,
+            "output_enabled": False,
+            "output_muted": True,
+            "output_volume": 60,
+            "input_gain_db": 24,
+            "activity": "idle",
+        }
+        message = {**TELEMETRY, "audio": audio}
+        self.assertEqual(live.parse_telemetry(message)["audio"], audio)
+        for invalid in (
+            dict(audio, output_volume=101),
+            dict(audio, input_gain_db=-1),
+            dict(audio, output_muted=1),
+            dict(audio, extra=True),
+        ):
+            with self.subTest(invalid=invalid):
+                self.assertIsNone(live.parse_telemetry({**TELEMETRY, "audio": invalid}))
+
     def test_backlight_command_values_follow_the_fixture(self):
         for message in FIXTURE["command"]["valid"]:
             if message["name"] == "backlight":
@@ -178,6 +210,50 @@ class MessageTests(unittest.TestCase):
                 self.assertFalse(live.valid_backlight(message["value"], partial=True), message)
         self.assertFalse(live.valid_backlight(None, partial=True))
         self.assertFalse(live.valid_backlight({"on": True}))
+
+    def test_audio_commands_are_strict(self):
+        for value in (
+            {"operation": "set_output", "enabled": True},
+            {"operation": "set_volume", "percent": 0},
+            {"operation": "set_muted", "muted": True},
+            {"operation": "set_input", "enabled": False},
+            {"operation": "set_input_gain", "gain_db": 24},
+            {"operation": "doorbell", "volume": 70},
+            {"operation": "emergency_start", "volume": 100},
+            {"operation": "stop"},
+            {"operation": "emergency_stop"},
+            {
+                "operation": "stream_start",
+                "host": "192.0.2.1",
+                "port": 6055,
+                "key": "00" * 32,
+                "mode": "assist",
+            },
+            {
+                "operation": "stream_start",
+                "host": "ha.local",
+                "port": 6056,
+                "key": "11" * 32,
+                "mode": "media",
+            },
+            {"operation": "stream_stop"},
+        ):
+            self.assertTrue(live.valid_audio_command(value), value)
+        for value in (
+            None,
+            {"operation": "set_volume", "percent": 101},
+            {"operation": "doorbell", "volume": 0},
+            {"operation": "emergency_stop", "extra": True},
+            {"operation": "play_url", "url": "https://example.test/audio"},
+            {
+                "operation": "stream_start",
+                "host": "https://bad",
+                "port": 6055,
+                "key": "00" * 32,
+                "mode": "assist",
+            },
+        ):
+            self.assertFalse(live.valid_audio_command(value), value)
 
     def test_constants_match_the_fixture(self):
         self.assertEqual(list(live.COMMAND_REASONS), FIXTURE["command_reasons"])
@@ -225,6 +301,22 @@ class LiveRuntimeTests(unittest.IsolatedAsyncioTestCase):
         })
         await send
         self.assertEqual(session.pending_commands, {})
+
+    async def test_audio_command_uses_the_same_no_replay_acknowledgement(self):
+        runtime = _runtime(LIVE_AUDIO_CAPABILITIES)
+        session, connection, noise = await _establish(runtime)
+        value = {"operation": "doorbell", "volume": 70}
+        send = asyncio.create_task(runtime.async_send_command("t1", "audio", value))
+        await asyncio.sleep(0)
+        command = noise.sent[-1]
+        self.assertEqual((command["name"], command["value"]), ("audio", value))
+        await _receive(runtime, session, connection, noise, {
+            "type": "command_result",
+            "command_id": command["command_id"],
+            "ok": True,
+            "reason": None,
+        })
+        await send
 
     async def test_a_refusal_by_the_tablet_is_an_error(self):
         runtime = _runtime(LIVE_CAPABILITIES)

@@ -28,6 +28,8 @@ DEFAULTS = {
     "reduced_motion": False,
     "camera_motion_enabled": True,
     "camera_motion_sensitivity": 80,
+    # Empty disables door intercom. A configured value must be one camera entity.
+    "intercom_camera": "",
     "language": "en",
     "idle_timeout": 300,
     "idle_brightness": 10,
@@ -98,6 +100,7 @@ _ADDITIVE_DEFAULTS = (
     "reduced_motion",
     "camera_motion_enabled",
     "camera_motion_sensitivity",
+    "intercom_camera",
     "entity_names",
     "room_names",
     "room_icons",
@@ -249,6 +252,13 @@ def validate_settings(settings: Any, *, partial: bool = False) -> dict[str, Any]
                     or not value[3:].isdigit() or int(value[:2]) > 23
                     or int(value[3:]) > 59):
                 raise ConfigurationError("Invalid update time")
+        if key == "intercom_camera":
+            if not isinstance(value, str) or (
+                value and (not value.startswith("camera.") or len(value) > 128)
+            ):
+                raise ConfigurationError("Invalid intercom camera")
+            if any(unicodedata.category(char) == "Cc" for char in value):
+                raise ConfigurationError("Invalid intercom camera")
         if key in ("favorites", "room_order", "excluded_entities"):
             selection(value)
         if key == "room_order" and len(value) > MAX_AREAS:
@@ -300,8 +310,18 @@ def migrate_settings(settings: Any, *, complete: bool = False) -> Any:
     return migrated
 
 
-LIVE_PARTS = ("wake", "backlight", "telemetry", "notifications", "sounds")
+LIVE_PARTS = (
+    "wake",
+    "backlight",
+    "telemetry",
+    "notifications",
+    "sounds",
+    "audio",
+    "video",
+)
 NETWORK_INTERFACES = ("wifi", "ethernet")
+AUDIO_FORMATS = ("pcm_s16le",)
+AUDIO_SIGNALS = ("doorbell", "emergency")
 
 
 def validate_capabilities(value: Any) -> dict[str, Any]:
@@ -322,6 +342,7 @@ def validate_capabilities(value: Any) -> dict[str, Any]:
                 "camera_motion",
                 "notification_audio",
                 "asset_storage",
+                "audio",
             }
         )
     ):
@@ -345,6 +366,46 @@ def validate_capabilities(value: Any) -> dict[str, Any]:
         interfaces = selection(value["network"])
         if not interfaces or any(item not in NETWORK_INTERFACES for item in interfaces):
             raise ConfigurationError("Invalid network capabilities")
+    if "audio" in value:
+        audio = value["audio"]
+        if not isinstance(audio, dict) or set(audio) != {
+            "input_channels",
+            "output_channels",
+            "duplex",
+            "sample_rates",
+            "formats",
+            "signals",
+        }:
+            raise ConfigurationError("Invalid audio capability")
+        if (
+            type(audio["input_channels"]) is not int
+            or not 0 <= audio["input_channels"] <= 4
+            or type(audio["output_channels"]) is not int
+            or not 0 <= audio["output_channels"] <= 2
+            or not audio["input_channels"] + audio["output_channels"]
+            or type(audio["duplex"]) is not bool
+            or audio["duplex"] and not (
+                audio["input_channels"] and audio["output_channels"]
+            )
+        ):
+            raise ConfigurationError("Invalid audio capability")
+        rates = audio["sample_rates"]
+        if (
+            not isinstance(rates, list)
+            or not rates
+            or len(rates) > 8
+            or any(type(rate) is not int or not 8000 <= rate <= 192000 for rate in rates)
+            or rates != sorted(set(rates))
+        ):
+            raise ConfigurationError("Invalid audio sample rates")
+        formats = selection(audio["formats"])
+        signals = selection(audio["signals"])
+        if (
+            any(item not in AUDIO_FORMATS for item in formats)
+            or any(item not in AUDIO_SIGNALS for item in signals)
+            or signals and not audio["output_channels"]
+        ):
+            raise ConfigurationError("Invalid audio formats or signals")
     if "ota" in value:
         ota = value["ota"]
         # `board` is required. `hardware_revision` and `partition_layout` are what the tablet

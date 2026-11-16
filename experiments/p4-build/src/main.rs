@@ -22,6 +22,7 @@ use slint::platform::{Platform, PlatformError, PointerEventButton, WindowAdapter
 use slint::{ComponentHandle, Image, LogicalPosition, PhysicalSize, Rgb8Pixel, SharedPixelBuffer};
 
 mod audio;
+mod audio_transport;
 mod commissioning;
 mod dashboard;
 mod ha;
@@ -37,6 +38,8 @@ mod sound_store;
 mod store;
 mod uplink;
 mod usb_setup;
+mod video;
+mod video_transport;
 
 #[allow(unsafe_code)]
 mod generated {
@@ -78,6 +81,7 @@ struct D1001Ui {
     commissioning: commissioning::State,
     restoring: Option<store::HomeAssistantSession>,
     session: Option<dashboard::Session>,
+    audio: Option<audio::Controller>,
     host: String,
     selected_room: Option<RoomId>,
     details: Option<String>,
@@ -93,6 +97,13 @@ struct D1001Ui {
     media_card_in_flight: Option<(String, String, u64, std::time::Instant)>,
     media_card_attempt: Option<(String, String, u64, std::time::Instant)>,
     thumbnail_in_flight: Option<(usize, String, std::time::Instant)>,
+    video: Option<VideoPreview>,
+    video_sequence: u32,
+    intercom_video_started: bool,
+    intercom_requested: bool,
+    intercom_pending: bool,
+    intercom_monitoring: bool,
+    intercom_last_poll: std::time::Instant,
     camera_last: std::time::Instant,
     camera_monitor_enabled: Arc<AtomicBool>,
     camera_motion_sensitivity: Arc<AtomicU8>,
@@ -114,7 +125,6 @@ struct D1001Ui {
     /// Idle timeout and wake policy.
     display: DisplayController,
     notifications: notifications::Adapter,
-    audio: Option<audio::Player>,
     /// The display output last sent to the hardware; `None` until the first update.
     display_state: Option<DisplayState>,
     /// A wake touch is consumed until its release so it cannot press a control.
@@ -125,6 +135,14 @@ struct D1001Ui {
     ui_actions: Receiver<dashboard::UiAction>,
     action_sender: Sender<commissioning::Action>,
     actions: Receiver<commissioning::Action>,
+}
+
+struct VideoPreview {
+    request_id: u32,
+    camera: String,
+    talkback: bool,
+    started: std::time::Instant,
+    last_frame: Option<std::time::Instant>,
 }
 
 /// Composes each scanline in internal RAM and writes it once to the PSRAM
@@ -192,6 +210,16 @@ mod board {
         pub raw_max: u8,
         pub changed_per_mille: u16,
         pub residual_mean_x100: u16,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    pub struct AudioStatus {
+        pub input_enabled: bool,
+        pub output_enabled: bool,
+        pub output_muted: bool,
+        pub output_volume: u8,
+        pub input_gain_db: i8,
+        pub activity: njorun_app_core::live::AudioActivity,
     }
 
     #[derive(Clone)]
@@ -275,27 +303,10 @@ mod board {
         (result == 0).then_some(()).ok_or(result)
     }
 
-    pub fn audio_init() -> Result<(), i32> {
-        let code = unsafe { d1001::njorun_d1001_audio_init() };
-        if code == 0 { Ok(()) } else { Err(code) }
-    }
-    pub fn audio_begin(volume: u8) -> Result<(), i32> {
-        let code = unsafe { d1001::njorun_d1001_audio_begin(volume) };
-        if code == 0 { Ok(()) } else { Err(code) }
-    }
-    pub fn audio_write(pcm: &[u8]) -> Result<(), i32> {
-        if pcm.len() > 2048 || pcm.len() % 4 != 0 {
-            return Err(-1);
-        }
-        let code = unsafe { d1001::njorun_d1001_audio_write(pcm.as_ptr(), pcm.len()) };
-        if code == 0 { Ok(()) } else { Err(code) }
-    }
-    pub fn audio_end() -> Result<(), i32> {
-        let code = unsafe { d1001::njorun_d1001_audio_end() };
-        if code == 0 { Ok(()) } else { Err(code) }
-    }
-    pub fn asset_storage_init() -> Result<(), i32> {
-        let code = unsafe { d1001::njorun_d1001_asset_storage_init() };
+    pub fn asset_storage_init(initialize_migrated_partition: bool) -> Result<(), i32> {
+        let code = unsafe {
+            d1001::njorun_d1001_asset_storage_init(initialize_migrated_partition)
+        };
         if code == 0 { Ok(()) } else { Err(code) }
     }
     pub fn asset_storage_available() -> bool {
@@ -332,6 +343,117 @@ mod board {
             y: point.y,
             pressed: point.pressed,
         })
+    }
+
+    pub fn audio_init() -> Result<(), i32> {
+        let result = unsafe { d1001::njorun_d1001_audio_init() };
+        (result == 0).then_some(()).ok_or(result)
+    }
+
+    pub fn audio_status() -> Option<AudioStatus> {
+        let mut status = d1001::njorun_d1001_audio_status_t::default();
+        let result = unsafe { d1001::njorun_d1001_audio_status(&mut status) };
+        (result == 0 && status.initialized).then_some(AudioStatus {
+            input_enabled: status.input_enabled,
+            output_enabled: status.output_enabled,
+            output_muted: status.output_muted,
+            output_volume: status.output_volume,
+            input_gain_db: status.input_gain_db,
+            activity: match u32::from(status.activity) {
+                d1001::NJORUN_D1001_AUDIO_MEDIA => njorun_app_core::live::AudioActivity::Media,
+                d1001::NJORUN_D1001_AUDIO_ASSIST => njorun_app_core::live::AudioActivity::Assist,
+                d1001::NJORUN_D1001_AUDIO_DOORBELL => {
+                    njorun_app_core::live::AudioActivity::Doorbell
+                }
+                d1001::NJORUN_D1001_AUDIO_INTERCOM => {
+                    njorun_app_core::live::AudioActivity::Intercom
+                }
+                d1001::NJORUN_D1001_AUDIO_EMERGENCY => {
+                    njorun_app_core::live::AudioActivity::Emergency
+                }
+                _ => njorun_app_core::live::AudioActivity::Idle,
+            },
+        })
+    }
+
+    pub fn audio_input_enable(enabled: bool) -> Result<(), i32> {
+        let result = unsafe { d1001::njorun_d1001_audio_input_enable(enabled) };
+        (result == 0).then_some(()).ok_or(result)
+    }
+
+    pub fn audio_output_enable(enabled: bool) -> Result<(), i32> {
+        let result = unsafe { d1001::njorun_d1001_audio_output_enable(enabled) };
+        (result == 0).then_some(()).ok_or(result)
+    }
+
+    pub fn audio_output_flush() -> Result<(), i32> {
+        let result = unsafe { d1001::njorun_d1001_audio_output_flush() };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(result)
+        }
+    }
+
+    pub fn audio_output_volume(percent: u8) -> Result<(), i32> {
+        let result = unsafe { d1001::njorun_d1001_audio_output_volume(percent) };
+        (result == 0).then_some(()).ok_or(result)
+    }
+
+    pub fn audio_output_mute(muted: bool) -> Result<(), i32> {
+        let result = unsafe { d1001::njorun_d1001_audio_output_mute(muted) };
+        (result == 0).then_some(()).ok_or(result)
+    }
+
+    pub fn audio_input_gain(gain_db: i8) -> Result<(), i32> {
+        let result = unsafe { d1001::njorun_d1001_audio_input_gain(gain_db) };
+        (result == 0).then_some(()).ok_or(result)
+    }
+
+    pub fn audio_activity(activity: njorun_app_core::live::AudioActivity) -> Result<(), i32> {
+        let raw = match activity {
+            njorun_app_core::live::AudioActivity::Idle => d1001::NJORUN_D1001_AUDIO_IDLE,
+            njorun_app_core::live::AudioActivity::Media => d1001::NJORUN_D1001_AUDIO_MEDIA,
+            njorun_app_core::live::AudioActivity::Assist => d1001::NJORUN_D1001_AUDIO_ASSIST,
+            njorun_app_core::live::AudioActivity::Doorbell => d1001::NJORUN_D1001_AUDIO_DOORBELL,
+            njorun_app_core::live::AudioActivity::Intercom => d1001::NJORUN_D1001_AUDIO_INTERCOM,
+            njorun_app_core::live::AudioActivity::Emergency => d1001::NJORUN_D1001_AUDIO_EMERGENCY,
+        };
+        let result =
+            unsafe { d1001::njorun_d1001_audio_activity(u8::try_from(raw).unwrap_or_default()) };
+        (result == 0).then_some(()).ok_or(result)
+    }
+
+    pub fn audio_write(samples: &mut [i16], timeout_ms: u32) -> Result<usize, i32> {
+        let mut bytes_written = 0;
+        let result = unsafe {
+            d1001::njorun_d1001_audio_write(
+                samples.as_mut_ptr().cast(),
+                std::mem::size_of_val(samples),
+                &mut bytes_written,
+                timeout_ms,
+            )
+        };
+        if result != 0 || bytes_written % std::mem::size_of::<i16>() != 0 {
+            return Err(if result == 0 { -1 } else { result });
+        }
+        Ok(bytes_written / std::mem::size_of::<i16>())
+    }
+
+    pub fn audio_read(samples: &mut [i16], timeout_ms: u32) -> Result<usize, i32> {
+        let mut bytes_read = 0;
+        let result = unsafe {
+            d1001::njorun_d1001_audio_read(
+                samples.as_mut_ptr().cast(),
+                std::mem::size_of_val(samples),
+                &mut bytes_read,
+                timeout_ms,
+            )
+        };
+        if result != 0 || bytes_read % std::mem::size_of::<i16>() != 0 {
+            return Err(if result == 0 { -1 } else { result });
+        }
+        Ok(bytes_read / std::mem::size_of::<i16>())
     }
 
     pub fn camera_monitor_start(sensitivity: u8) -> Result<(), i32> {
@@ -971,7 +1093,7 @@ fn spawn_camera_monitor(
 }
 
 impl D1001Ui {
-    fn new() -> Result<Self, String> {
+    fn new(orientation: Orientation, german: bool) -> Result<Self, String> {
         log::info!(target: "app", "initializing display");
         let framebuffer = board::display_framebuffer().map_err(|error| error.to_string())?;
         log::debug!(target: "app", "framebuffer acquired");
@@ -983,12 +1105,20 @@ impl D1001Ui {
         board::display_sync().map_err(|error| error.to_string())?;
         board::backlight_set(70).map_err(|error| error.to_string())?;
         log::debug!(target: "app", "initial frame visible");
+        let audio = match board::audio_init().and_then(|()| {
+            audio::Controller::start().map_err(|error| {
+                log::error!(target: "audio", "D1001 audio worker failed: {error}");
+                -1
+            })
+        }) {
+            Ok(controller) => Some(controller),
+            Err(error) => {
+                log::error!(target: "audio", "D1001 audio initialization failed: {error}");
+                None
+            }
+        };
 
         let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
-        window.set_size(PhysicalSize::new(
-            u32::try_from(board::WIDTH).map_err(|_| "display width does not fit u32")?,
-            u32::try_from(board::HEIGHT).map_err(|_| "display height does not fit u32")?,
-        ));
         // Slint's MCU configuration uses single-threaded global state. All UI
         // creation, updates and rendering remain on this application thread.
         slint::platform::set_platform(Box::new(D1001Platform {
@@ -998,15 +1128,10 @@ impl D1001Ui {
         log::debug!(target: "app", "Slint platform ready");
 
         let ui = CommissioningWindow::new().map_err(|error| error.to_string())?;
+        ui.set_boot_version(ota::VERSION.into());
         log::debug!(target: "app", "commissioning component created");
-        ui.set_viewport_width(
-            i32::try_from(board::WIDTH).map_err(|_| "display width does not fit i32")?,
-        );
-        ui.set_viewport_height(
-            i32::try_from(board::HEIGHT).map_err(|_| "display height does not fit i32")?,
-        );
-        ui.set_landscape(false);
-        let commissioning = commissioning::State::booting();
+        let mut commissioning = commissioning::State::booting();
+        commissioning::set_german(&mut commissioning, german);
         commissioning::render(&ui, &commissioning)?;
         log::debug!(target: "app", "commissioning model rendered");
         let (action_sender, actions) = channel();
@@ -1016,21 +1141,19 @@ impl D1001Ui {
             Arc::new(AtomicU8::new(Settings::default().camera_motion_sensitivity));
         let (camera_monitor_sender, camera_monitor_events) = channel();
         commissioning::install_callbacks(&ui, action_sender.clone());
-        ui.show().map_err(|error| error.to_string())?;
-        log::debug!(target: "app", "commissioning window shown");
 
-        if let Err(code) = board::asset_storage_init() {
+        let asset_layout = "d1001-assets-v1";
+        let initialize_assets = board::store_get("asset_layout")
+            .map_or(true, |stored| stored.as_deref() != Some(asset_layout));
+        if let Err(code) = board::asset_storage_init(initialize_assets) {
             log::warn!(target: "assets", "asset storage unavailable: {code}");
-        }
-        let audio = match audio::Player::start() {
-            Ok(player) => Some(player),
-            Err(error) => {
-                log::warn!(target: "audio", "{error}");
-                None
+        } else if initialize_assets {
+            if let Err(code) = board::store_set("asset_layout", asset_layout) {
+                log::warn!(target: "assets", "asset layout marker was not stored: {code}");
             }
-        };
+        }
         let mut result = Self {
-            screen: Screen::Commissioning(ui),
+            screen: Screen::Commissioning(ui.clone_strong()),
             window,
             framebuffer,
             line_buffer: vec![Rgb565Pixel(0); board::WIDTH],
@@ -1042,6 +1165,7 @@ impl D1001Ui {
             commissioning,
             restoring: None,
             session: None,
+            audio,
             host: String::new(),
             selected_room: None,
             details: None,
@@ -1057,6 +1181,13 @@ impl D1001Ui {
             media_card_in_flight: None,
             media_card_attempt: None,
             thumbnail_in_flight: None,
+            video: None,
+            video_sequence: 0,
+            intercom_video_started: false,
+            intercom_requested: false,
+            intercom_pending: false,
+            intercom_monitoring: false,
+            intercom_last_poll: std::time::Instant::now(),
             camera_last: std::time::Instant::now(),
             camera_monitor_enabled: camera_monitor_enabled.clone(),
             camera_motion_sensitivity: camera_motion_sensitivity.clone(),
@@ -1064,14 +1195,13 @@ impl D1001Ui {
             camera_last_ambient_log: std::time::Instant::now() - Duration::from_secs(60),
             setup_problem: None,
             crash_notice: None,
-            orientation: Orientation::default(),
+            orientation,
             theme: Settings::default().theme,
             last_daylight: None,
             full_repaint: false,
             settings: Settings::default(),
             display: DisplayController::new(0),
             notifications: notifications::Adapter::default(),
-            audio,
             display_state: None,
             swallow_gesture: false,
             rooms_page: false,
@@ -1080,9 +1210,12 @@ impl D1001Ui {
             action_sender,
             actions,
         };
-        log::debug!(target: "app", "starting first frame render");
+        // Size and rotate the splash before drawing any branded frame.
+        result.apply_orientation(orientation);
+        ui.show().map_err(|error| error.to_string())?;
+        log::debug!(target: "app", "starting first frame render ({})", orientation.key());
         result.render()?;
-        log::debug!(target: "app", "first frame rendered");
+        log::info!(target: "app", "first boot frame rendered ({})", orientation.key());
         board::touch_init().map_err(|error| error.to_string())?;
         if let Err(error) = spawn_camera_monitor(
             camera_monitor_enabled,
@@ -1308,6 +1441,9 @@ impl D1001Ui {
                 }
                 dashboard::Change::Camera(entity_id, result) => {
                     self.camera_in_flight = false;
+                    if self.video.is_some() {
+                        continue;
+                    }
                     let request_identity = self.camera_request_identity.take();
                     let current_identity = self.current_camera_identity();
                     if request_identity.as_ref() != current_identity.as_ref()
@@ -1424,6 +1560,49 @@ impl D1001Ui {
                         );
                     }
                 }
+                dashboard::Change::Intercom(result) => {
+                    if result == Ok(ha::IntercomState::Active)
+                        && self.intercom_requested
+                        && !self.intercom_video_started
+                    {
+                        self.intercom_video_started = true;
+                        if let Some(camera) = self.details.clone() {
+                            if camera == self.settings.intercom_camera {
+                                self.start_video(&camera, true);
+                            }
+                        }
+                    }
+                    let (pending, monitoring, error) = match result {
+                        Ok(ha::IntercomState::Starting | ha::IntercomState::Stopping) => {
+                            (true, true, String::new())
+                        }
+                        Ok(ha::IntercomState::Active) => (false, true, String::new()),
+                        Ok(ha::IntercomState::Idle) => (false, false, String::new()),
+                        Ok(ha::IntercomState::Error(error)) | Err(error) => (false, false, error),
+                    };
+                    self.intercom_pending = pending;
+                    self.intercom_monitoring = monitoring;
+                    if !monitoring {
+                        self.intercom_requested = false;
+                        self.intercom_video_started = false;
+                        if self.video.as_ref().is_some_and(|preview| preview.talkback) {
+                            self.stop_video(false);
+                        }
+                    }
+                    if let Screen::Dashboard(ui) = &self.screen {
+                        ui.set_entity_error(error.into());
+                    }
+                    self.dashboard_dirty = true;
+                }
+                dashboard::Change::VideoFailed(id) => {
+                    if self
+                        .video
+                        .as_ref()
+                        .is_some_and(|preview| preview.request_id == id)
+                    {
+                        self.stop_video(true);
+                    }
+                }
                 dashboard::Change::Updated => self.dashboard_dirty = true,
                 dashboard::Change::Live(command) => self.run_live(&command),
                 dashboard::Change::Notification(delivery) => {
@@ -1463,6 +1642,11 @@ impl D1001Ui {
                     self.dashboard_dirty = true;
                 }
                 dashboard::Change::Offline(_) | dashboard::Change::DataError => {
+                    self.stop_video(self.video.is_some());
+                    self.intercom_requested = false;
+                    self.intercom_video_started = false;
+                    self.intercom_pending = false;
+                    self.intercom_monitoring = false;
                     if matches!(self.screen, Screen::Dashboard(_)) {
                         self.dashboard_dirty = true;
                     } else {
@@ -1477,6 +1661,7 @@ impl D1001Ui {
                     }
                 }
                 dashboard::Change::Rejected => {
+                    self.stop_video(false);
                     self.session = None;
                     if matches!(self.screen, Screen::Dashboard(_)) {
                         store::clear_home_assistant();
@@ -1489,6 +1674,18 @@ impl D1001Ui {
                     self.start_effect(effect)?;
                     return Ok(());
                 }
+            }
+        }
+        self.update_video();
+        if self.intercom_monitoring
+            && self.intercom_last_poll.elapsed() >= Duration::from_millis(500)
+        {
+            if self
+                .session
+                .as_ref()
+                .is_some_and(dashboard::Session::intercom_status)
+            {
+                self.intercom_last_poll = std::time::Instant::now();
             }
         }
         if self.dashboard_dirty
@@ -1518,8 +1715,36 @@ impl D1001Ui {
         Some((entity_id.clone(), identity))
     }
 
+    fn process_audio(&mut self) {
+        let Some(audio) = self.audio.as_ref() else {
+            return;
+        };
+        let mut disconnected = false;
+        loop {
+            match audio.try_result() {
+                Ok(result) => {
+                    if let Some(session) = self.session.as_ref() {
+                        session.live_done(result.command_id, result.ok);
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    log::error!(target: "audio", "D1001 audio worker stopped");
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if disconnected {
+            self.audio = None;
+        }
+    }
+
     /// Fetches the selected camera or media-player image through the authenticated HA proxy.
     fn update_camera(&mut self) {
+        if self.camera_in_use() {
+            return;
+        }
         let target = self.current_camera_identity();
         if target != self.camera_current_identity {
             self.camera_current_identity = target.clone();
@@ -1674,10 +1899,11 @@ impl D1001Ui {
                 .as_ref()
                 .and_then(|id| session.dashboard().entity(id)),
         );
-        if self
-            .camera_image
-            .as_ref()
-            .is_some_and(|(id, _)| self.details.as_deref() == Some(id.as_str()))
+        if self.video.is_none()
+            && self
+                .camera_image
+                .as_ref()
+                .is_some_and(|(id, _)| self.details.as_deref() == Some(id.as_str()))
         {
             ui.set_image_status(
                 if self.settings.language == "de" {
@@ -1749,6 +1975,7 @@ impl D1001Ui {
                     self.render_notifications();
                 }
                 dashboard::UiAction::SelectRoom(index) => {
+                    self.stop_intercom();
                     self.selected_room = self
                         .session
                         .as_ref()
@@ -1757,6 +1984,9 @@ impl D1001Ui {
                     self.dashboard_dirty = true;
                 }
                 dashboard::UiAction::Activate(entity_id) => {
+                    if self.details.as_deref() != Some(entity_id.as_str()) {
+                        self.stop_intercom();
+                    }
                     let outcome = self.session.as_mut().map(|session| session.tap(&entity_id));
                     let inspected = match outcome {
                         Some(dashboard::Tap::Inspect(id)) => Some(id),
@@ -1773,6 +2003,9 @@ impl D1001Ui {
                     self.dashboard_dirty = true;
                 }
                 dashboard::UiAction::Details(entity_id) => {
+                    if self.details.as_deref() != Some(entity_id.as_str()) {
+                        self.stop_intercom();
+                    }
                     self.details = Some(entity_id.clone());
                     self.request_initial_detail_data(&entity_id);
                     self.dashboard_dirty = true;
@@ -1804,23 +2037,60 @@ impl D1001Ui {
                     self.dashboard_dirty = true;
                 }
                 dashboard::UiAction::ShowRooms => {
+                    self.stop_intercom();
                     self.rooms_page = true;
                     self.selected_room = None;
                     self.details = None;
                     self.dashboard_dirty = true;
                 }
                 dashboard::UiAction::GoHome => {
+                    self.stop_intercom();
                     self.rooms_page = false;
                     self.selected_room = None;
                     self.details = None;
                     self.dashboard_dirty = true;
                 }
                 dashboard::UiAction::DismissDetails => {
+                    self.stop_intercom();
                     self.details = None;
                     self.dashboard_dirty = true;
                 }
                 dashboard::UiAction::Detail(_, key, _) if key == "refresh_camera" => {
                     self.camera_last = std::time::Instant::now() - CAMERA_REFRESH;
+                }
+                dashboard::UiAction::Detail(entity_id, key, _) if key == "camera_live_start" => {
+                    self.start_video(&entity_id, self.intercom_active());
+                }
+                dashboard::UiAction::Detail(_, key, _) if key == "camera_live_stop" => {
+                    self.stop_video(false);
+                }
+                dashboard::UiAction::Detail(entity_id, key, _)
+                    if key == "intercom_start" || key == "intercom_stop" =>
+                {
+                    if !self.intercom_pending {
+                        let start = key == "intercom_start";
+                        if self.details.as_deref() != Some(entity_id.as_str())
+                            || entity_id != self.settings.intercom_camera
+                        {
+                            continue;
+                        }
+                        self.stop_video(false);
+                        self.intercom_video_started = false;
+                        if self
+                            .session
+                            .as_ref()
+                            .is_some_and(|session| session.intercom(start))
+                        {
+                            self.intercom_requested = start;
+                            self.intercom_pending = true;
+                            self.intercom_monitoring = true;
+                            self.intercom_last_poll = std::time::Instant::now();
+                            if let Screen::Dashboard(ui) = &self.screen {
+                                ui.set_entity_error("".into());
+                            }
+                            self.dashboard_dirty = true;
+                        }
+                    }
                 }
                 dashboard::UiAction::Detail(entity_id, key, argument) => {
                     if let Some(session) = self.session.as_mut() {
@@ -1883,6 +2153,23 @@ impl D1001Ui {
         ui.set_omitted_entities(i32::try_from(session.omitted_entities()).unwrap_or(i32::MAX));
         ui.set_dark_mode(dark_mode);
         ui.set_theme(self.theme.as_str().into());
+        ui.set_camera_live_supported(
+            self.details
+                .as_deref()
+                .is_some_and(|id| session.can_watch(id)),
+        );
+        ui.set_camera_live_mode(
+            self.video
+                .as_ref()
+                .map_or("", |preview| {
+                    if preview.last_frame.is_some() {
+                        "live"
+                    } else {
+                        "starting"
+                    }
+                })
+                .into(),
+        );
         dashboard::render(
             ui,
             session.dashboard(),
@@ -1909,6 +2196,8 @@ impl D1001Ui {
             session.management(),
             session.settings(),
             self.rooms_page,
+            self.intercom_active(),
+            self.intercom_pending,
         );
         self.render_notifications();
     }
@@ -1937,11 +2226,132 @@ impl D1001Ui {
         self.render_notifications();
     }
 
+    fn intercom_active(&self) -> bool {
+        board::audio_status()
+            .is_some_and(|status| status.activity == njorun_app_core::live::AudioActivity::Intercom)
+    }
+
+    fn stop_intercom(&mut self) {
+        self.stop_video(false);
+        self.intercom_video_started = false;
+        self.intercom_requested = false;
+        if (self.intercom_active() || self.intercom_pending)
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.intercom(false))
+        {
+            self.intercom_pending = true;
+            self.intercom_monitoring = true;
+            self.intercom_last_poll = std::time::Instant::now();
+        }
+    }
+
+    fn start_video(&mut self, camera: &str, talkback: bool) {
+        if self.details.as_deref() != Some(camera)
+            || !self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.can_watch(camera))
+        {
+            return;
+        }
+        self.stop_video(false);
+        self.video_sequence = self.video_sequence.wrapping_add(1).max(1);
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.start_video(self.video_sequence, camera, talkback))
+        {
+            self.video = Some(VideoPreview {
+                request_id: self.video_sequence,
+                camera: camera.to_owned(),
+                talkback,
+                started: std::time::Instant::now(),
+                last_frame: None,
+            });
+            self.display.activity(board::uptime_ms());
+            if let Screen::Dashboard(ui) = &self.screen {
+                ui.set_image_status("".into());
+                ui.set_entity_error("".into());
+            }
+            self.dashboard_dirty = true;
+        }
+    }
+
+    fn stop_video(&mut self, failed: bool) {
+        let Some(preview) = self.video.take() else {
+            return;
+        };
+        if let Some(session) = &self.session {
+            session.stop_video(preview.request_id);
+        }
+        self.camera_image = None;
+        self.camera_last = std::time::Instant::now() - CAMERA_REFRESH;
+        if let Screen::Dashboard(ui) = &self.screen {
+            ui.set_entity_image(Image::default());
+            ui.set_camera_live_mode("".into());
+            if failed {
+                ui.set_entity_error(
+                    if self.settings.language == "de" {
+                        "Livebild nicht verfügbar. Standbild wird geladen."
+                    } else {
+                        "Live video unavailable. Loading a still image."
+                    }
+                    .into(),
+                );
+            }
+        }
+        self.dashboard_dirty = true;
+    }
+
+    fn update_video(&mut self) {
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let frame = session.video_frame();
+        let Some(preview) = self.video.as_mut() else {
+            return;
+        };
+        if self.details.as_deref() != Some(preview.camera.as_str())
+            || !session.can_watch(&preview.camera)
+        {
+            self.stop_video(false);
+            return;
+        }
+        if let Some(frame) = frame.filter(|frame| frame.request_id == preview.request_id) {
+            let picture = frame.picture;
+            let pixels = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+                &picture.rgb,
+                picture.width,
+                picture.height,
+            );
+            let image = Image::from_rgb8(pixels);
+            preview.last_frame = Some(std::time::Instant::now());
+            self.camera_image = Some((preview.camera.clone(), image.clone()));
+            if let Screen::Dashboard(ui) = &self.screen {
+                ui.set_camera_live_mode("live".into());
+                ui.set_entity_image(image);
+            }
+        }
+        if preview.last_frame.map_or(
+            preview.started.elapsed() >= Duration::from_secs(38),
+            |last| last.elapsed() >= Duration::from_secs(5),
+        ) {
+            self.stop_video(true);
+        }
+    }
+
+    fn camera_in_use(&self) -> bool {
+        self.video.is_some() || self.intercom_pending || self.intercom_monitoring
+    }
+
     fn show_dashboard(&mut self) -> Result<(), String> {
         if let Screen::Commissioning(ui) = &self.screen {
             ui.hide().map_err(|error| error.to_string())?;
         }
         let ui = MainWindow::new().map_err(|error| error.to_string())?;
+        ui.set_boot_version(ota::VERSION.into());
         ui.set_home_view("mixed".into());
         ui.set_color_scheme(
             self.settings
@@ -2036,6 +2446,9 @@ impl D1001Ui {
     /// but belong to the update mechanism (M3).
     fn apply_settings(&mut self, applied: &njorun_app_core::settings::AppliedSettings) {
         let settings = &applied.settings;
+        if self.intercom_requested && settings.intercom_camera != self.settings.intercom_camera {
+            self.stop_intercom();
+        }
         let german = settings.language == "de";
         if german != commissioning::is_german(&self.commissioning) {
             commissioning::set_german(&mut self.commissioning, german);
@@ -2073,6 +2486,9 @@ impl D1001Ui {
     fn update_display(&mut self) {
         let now = board::uptime_ms();
         let dashboard = matches!(self.screen, Screen::Dashboard(_));
+        if dashboard && self.camera_in_use() {
+            self.display.activity(now);
+        }
         let target = if dashboard {
             self.display.state(now, &self.settings)
         } else {
@@ -2084,8 +2500,12 @@ impl D1001Ui {
         };
         self.camera_motion_sensitivity
             .store(self.settings.camera_motion_sensitivity, Ordering::Release);
+        if target.is_off && self.display_state != Some(target) && self.camera_in_use() {
+            self.stop_intercom();
+        }
         let motion_armed = self.settings.camera_motion_enabled
             && dashboard
+            && !self.camera_in_use()
             && self.display.motion_wake_armed(now, &self.settings);
         let was_armed = self
             .camera_monitor_enabled
@@ -2130,6 +2550,7 @@ impl D1001Ui {
                     let now = board::uptime_ms();
                     if sample.motion
                         && self.settings.camera_motion_enabled
+                        && !self.camera_in_use()
                         && self.display.motion_wake_armed(now, &self.settings)
                     {
                         self.display.wake(now);
@@ -2174,11 +2595,29 @@ impl D1001Ui {
     fn run_live(&mut self, command: &njorun_app_core::live::Command) {
         use njorun_app_core::live::Action;
         let now = board::uptime_ms();
-        match command.action {
-            Action::Wake => self.display.wake(now),
-            Action::Backlight { on, brightness } => self.display.backlight(on, brightness, now),
+        match command.action.clone() {
+            Action::Wake => {
+                self.display.wake(now);
+                self.update_display();
+            }
+            Action::Backlight { on, brightness } => {
+                self.display.backlight(on, brightness, now);
+                self.update_display();
+            }
+            Action::Audio(action) => {
+                let queued = self
+                    .audio
+                    .as_ref()
+                    .is_some_and(|audio| audio.execute(&command.command_id, action).is_ok());
+                if !queued {
+                    if let Some(session) = self.session.as_ref() {
+                        session.live_done(command.command_id.clone(), false);
+                    }
+                }
+                return;
+            }
+            Action::Video(_) => return, // The HA worker handles negotiated preview endpoints.
         }
-        self.update_display();
         log::info!(target: "app", "live command {:?} carried out", command.action);
         if let Some(session) = self.session.as_ref() {
             session.live_done(command.command_id.clone(), true);
@@ -2379,6 +2818,7 @@ impl D1001Ui {
         }
         self.pointer_pressed = point.pressed;
         self.process_camera_monitor();
+        self.process_audio();
         self.update_display();
         self.process_actions()?;
         self.update_wifi_list()?;
@@ -2475,6 +2915,7 @@ fn main() -> ! {
 }
 
 fn ui_main() -> ! {
+    network_apply::init();
     uplink::start();
     let settings = Settings::default();
     let mut core = AppCore::default();
@@ -2486,7 +2927,12 @@ fn ui_main() -> ! {
         dashboard.is_empty(),
     );
 
-    let mut ui = match D1001Ui::new() {
+    let saved = store::load();
+    let orientation = store::orientation()
+        .as_deref()
+        .and_then(Orientation::from_key)
+        .unwrap_or_default();
+    let mut ui = match D1001Ui::new(orientation, saved.german.unwrap_or_default()) {
         Ok(ui) => {
             log::info!(target: "app", "commissioning UI ready");
             Some(ui)
@@ -2500,7 +2946,6 @@ fn ui_main() -> ! {
         usb_setup::start(ui.action_sender.clone());
     }
     let crash_notice = report_last_reset();
-    let saved = store::load();
     logging::set_sink(store::log_sink().as_deref());
     if let Some(identity) = store::identity() {
         match njorun_management::public_key(identity.private_key()) {
@@ -2515,9 +2960,6 @@ fn ui_main() -> ! {
     }
     let mut restoring = false;
     if let Some(ui) = &mut ui {
-        if let Some(german) = saved.german {
-            commissioning::set_german(&mut ui.commissioning, german);
-        }
         if let Some(theme) =
             store::theme().filter(|theme| ["light", "dark", "automatic"].contains(&theme.as_str()))
         {
@@ -2531,11 +2973,6 @@ fn ui_main() -> ! {
         ui.sync_commissioning_theme();
         log::info!(target: "app", "theme {} (last sun report: {:?}), dark: {}",
             ui.theme, ui.last_daylight, ui.dark_mode());
-        let orientation = store::orientation()
-            .as_deref()
-            .and_then(Orientation::from_key)
-            .unwrap_or_default();
-        ui.apply_orientation(orientation);
         ui.setup_problem = saved.problem;
         ui.crash_notice = crash_notice;
         if let (Some(wifi), Some(session)) = (saved.wifi.clone(), saved.home_assistant.clone()) {

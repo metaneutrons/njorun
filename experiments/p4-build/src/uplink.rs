@@ -41,6 +41,8 @@ pub(crate) fn start() {
     if !board::has_ethernet() {
         return;
     }
+    // ESP-IDF allocates the pthread mutex on its first lock. Do that before TLS starts.
+    drop(uplink());
     match board::connect_ethernet(&store::ethernet_ip(), START_WAIT_MS) {
         Ok(()) => log::info!(target: "net", "wired interface started"),
         Err(code) => log::warn!(target: "net", "wired interface did not start: error {code:#x}"),
@@ -51,8 +53,11 @@ pub(crate) fn start() {
 /// session. Called on every pass of the session loop, `session_open` says whether a session is
 /// open over the interface chosen last.
 pub(crate) fn update(session_open: bool) {
+    if !board::has_ethernet() {
+        return;
+    }
     let observation = Observation {
-        wired_ready: board::has_ethernet() && board::ethernet_address().is_some(),
+        wired_ready: board::ethernet_address().is_some(),
         wifi_ready: board::wifi_address().is_some(),
         session_open,
     };
@@ -62,15 +67,11 @@ pub(crate) fn update(session_open: bool) {
         return;
     }
     if let Some(interface) = chosen {
-        // Only a board with both interfaces has a choice to make; with one, the stack already
-        // routes over it.
-        if board::has_ethernet() {
-            match board::prefer_interface(interface) {
-                Ok(()) => log::info!(target: "net", "the session now runs over {interface:?}"),
-                Err(code) => {
-                    // Not tried again on every pass; the next change of the choice tries again.
-                    log::warn!(target: "net", "route to {interface:?} not set: error {code:#x}");
-                }
+        match board::prefer_interface(interface) {
+            Ok(()) => log::info!(target: "net", "the session now runs over {interface:?}"),
+            Err(code) => {
+                // Not tried again on every pass; the next change of the choice tries again.
+                log::warn!(target: "net", "route to {interface:?} not set: error {code:#x}");
             }
         }
     }
@@ -80,8 +81,9 @@ pub(crate) fn update(session_open: bool) {
 /// Whether the session runs over `interface`. Without a wired port the session can only run
 /// over Wi-Fi, so that holds before the first pass of [`update`] too.
 pub(crate) fn carries(interface: Interface) -> bool {
-    match uplink().routed {
-        Some(routed) => routed == interface,
-        None => !board::has_ethernet() && interface == Interface::Wifi,
+    if board::has_ethernet() {
+        uplink().routed == Some(interface)
+    } else {
+        interface == Interface::Wifi
     }
 }

@@ -74,6 +74,13 @@ counts or the Unassigned room.
   expander shim that preserves the power-hold and unrelated peripheral rails.
   It also replaces the driver's unsafe 44-byte read into a 24-byte local buffer
   with an eight-byte, single-point poll before any runtime input is accepted.
+- D1001 audio uses the ES7210 dual microphone on I2S1 and the ES8311/NS4150B
+  speaker path on I2S0. Microphone capture is off after boot and requires the HA
+  privacy switch. HA exposes a speaker, Assist satellite, doorbell button,
+  supplemental emergency siren and microphone gain. Finite media and audio live
+  streams are decoded by HA to 16-kHz mono PCM and cross a bounded, ephemeral,
+  HMAC-authenticated UDP session; the management WebSocket carries control only.
+  Local doorbell and temporal-three emergency tones require no network asset.
 - Slint 1.18.1 passes a randomly seeded character-set order into embedded bitmap
   glyph generation. `build.sh` applies a two-site, SHA-256-guarded ordering fix
   inside this experiment's isolated Cargo source cache. The build refuses an

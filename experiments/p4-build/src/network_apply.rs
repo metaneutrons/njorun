@@ -62,6 +62,12 @@ static ATTEMPT: Mutex<Option<Attempt>> = Mutex::new(None);
 /// pass of the session loop does not read flash. `None` outside means not read yet.
 static PENDING: Mutex<Option<Option<Pending>>> = Mutex::new(None);
 
+/// Reserve ESP-IDF's lazily allocated pthread mutexes before TLS uses internal RAM.
+pub(crate) fn init() {
+    drop(attempt());
+    drop(pending_cache());
+}
+
 fn pending_cache() -> std::sync::MutexGuard<'static, Option<Option<Pending>>> {
     PENDING
         .lock()

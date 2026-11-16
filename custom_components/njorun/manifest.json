@@ -3,10 +3,21 @@
   "name": "Njörun",
   "codeowners": [],
   "config_flow": true,
-  "dependencies": ["http", "websocket_api", "file_upload", "ffmpeg"],
+  "dependencies": [
+    "assist_pipeline",
+    "ffmpeg",
+    "file_upload",
+    "http",
+    "stream",
+    "tts",
+    "websocket_api"
+  ],
   "documentation": "https://github.com/metaneutrons/njorun",
   "integration_type": "device",
   "iot_class": "local_push",
-  "requirements": ["noiseprotocol==0.3.1"],
+  "requirements": [
+    "aiortc==1.16.0",
+    "noiseprotocol==0.3.1"
+  ],
   "version": "0.1.0"
 }

@@ -9,6 +9,7 @@
   "reduced_motion": false,
   "camera_motion_enabled": true,
   "camera_motion_sensitivity": 80,
+  "intercom_camera": "",
   "entity_names": {},
   "room_names": {},
   "room_icons": {},

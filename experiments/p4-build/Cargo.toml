@@ -14,11 +14,12 @@ component_dirs = [
     "components/njorun_d1001",
     "components/esp_io_expander_pca9535",
 ]
-bindings_header = "components/njorun_d1001/bindings.h"
+bindings_header = "components/njorun_d1001/include/njorun_d1001.h"
 bindings_module = "d1001"
 
 [dependencies]
 base64 = "=0.23.1"
+chacha20poly1305 = { version = "=0.10.1", default-features = false }
 esp-idf-sys = { version = "=0.38.1", git = "https://github.com/esp-rs/esp-idf", rev = "64f829959cfe2771b1168d2790939fcc050372ab" }
 jpeg-decoder = { version = "=0.3.2", default-features = false }
 png = { version = "=0.18.1", default-features = false }

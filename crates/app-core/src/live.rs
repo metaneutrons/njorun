@@ -38,6 +38,36 @@ pub struct Backlight {
     pub brightness: u8,
 }
 
+/// Live D1001 codec state. It is absent on tablets without audio hardware or older firmware.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AudioTelemetry {
+    pub input_enabled: bool,
+    pub output_enabled: bool,
+    pub output_muted: bool,
+    pub output_volume: u8,
+    pub input_gain_db: i8,
+    pub activity: AudioActivity,
+}
+
+impl AudioTelemetry {
+    const fn is_valid(self) -> bool {
+        self.output_volume <= 100 && self.input_gain_db >= 0 && self.input_gain_db <= 37
+    }
+}
+
+/// Current focus owner reported by the firmware audio engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioActivity {
+    Idle,
+    Media,
+    Assist,
+    Doorbell,
+    Intercom,
+    Emergency,
+}
+
 impl Backlight {
     /// The display as the persistent `brightness` setting gives it: on at that level.
     #[must_use]
@@ -65,21 +95,87 @@ impl Backlight {
 impl Action {
     /// The live part that must be offered for this action.
     #[must_use]
-    pub const fn part(self) -> &'static str {
+    pub const fn part(&self) -> &'static str {
         match self {
             Self::Wake => "wake",
             Self::Backlight { .. } => "backlight",
+            Self::Audio(_) => "audio",
+            Self::Video(_) => "video",
         }
     }
 }
 
 /// What a valid command asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Leave idle or the screensaver as a touch would, without a touch.
     Wake,
     /// Switch the backlight and optionally set its level.
     Backlight { on: bool, brightness: Option<u8> },
+    /// One bounded codec or local-signal operation.
+    Audio(AudioAction),
+    /// Start one encrypted preview requested by the tablet's current camera view.
+    Video(VideoStart),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct VideoStart {
+    pub request_id: u32,
+    pub host: String,
+    pub port: u16,
+    pub key: [u8; 32],
+}
+
+impl std::fmt::Debug for VideoStart {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("VideoStart")
+            .field("request_id", &self.request_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Audio controls carried by the transient, authenticated management command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AudioAction {
+    SetOutput {
+        enabled: bool,
+    },
+    SetVolume {
+        percent: u8,
+    },
+    SetMuted {
+        muted: bool,
+    },
+    SetInput {
+        enabled: bool,
+    },
+    SetInputGain {
+        gain_db: i8,
+    },
+    Doorbell {
+        volume: u8,
+    },
+    EmergencyStart {
+        volume: u8,
+    },
+    Stop,
+    EmergencyStop,
+    StreamStart {
+        host: String,
+        port: u16,
+        key: [u8; 32],
+        mode: AudioStreamMode,
+    },
+    StreamStop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioStreamMode {
+    Media,
+    Announcement,
+    Assist,
+    Intercom,
 }
 
 /// A command that passed every check.
@@ -159,6 +255,134 @@ struct RawBacklight {
     brightness: Option<u8>,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+enum RawAudio {
+    SetOutput {
+        enabled: bool,
+    },
+    SetVolume {
+        percent: u8,
+    },
+    SetMuted {
+        muted: bool,
+    },
+    SetInput {
+        enabled: bool,
+    },
+    SetInputGain {
+        gain_db: i8,
+    },
+    Doorbell {
+        volume: u8,
+    },
+    EmergencyStart {
+        volume: u8,
+    },
+    Stop,
+    EmergencyStop,
+    StreamStart {
+        host: String,
+        port: u16,
+        key: String,
+        mode: String,
+    },
+    StreamStop,
+}
+
+fn decode_hex_key(value: &str) -> Option<[u8; 32]> {
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut key = [0_u8; 32];
+    for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        key[index] = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(key)
+}
+
+fn valid_stream_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b':' | b'[' | b']')
+        })
+}
+
+fn parse_audio(value: Value) -> Option<AudioAction> {
+    let object = value.as_object()?;
+    let operation = object.get("operation")?.as_str()?;
+    let expected_fields = match operation {
+        "stop" | "emergency_stop" | "stream_stop" => 1,
+        "stream_start" => 5,
+        "set_output" | "set_volume" | "set_muted" | "set_input" | "set_input_gain" | "doorbell"
+        | "emergency_start" => 2,
+        _ => return None,
+    };
+    if object.len() != expected_fields {
+        return None;
+    }
+    let raw: RawAudio = serde_json::from_value(value).ok()?;
+    Some(match raw {
+        RawAudio::SetOutput { enabled } => AudioAction::SetOutput { enabled },
+        RawAudio::SetVolume { percent } if percent <= 100 => AudioAction::SetVolume { percent },
+        RawAudio::SetMuted { muted } => AudioAction::SetMuted { muted },
+        RawAudio::SetInput { enabled } => AudioAction::SetInput { enabled },
+        RawAudio::SetInputGain { gain_db } if (0..=37).contains(&gain_db) => {
+            AudioAction::SetInputGain { gain_db }
+        }
+        RawAudio::Doorbell { volume } if (1..=100).contains(&volume) => {
+            AudioAction::Doorbell { volume }
+        }
+        RawAudio::EmergencyStart { volume } if (1..=100).contains(&volume) => {
+            AudioAction::EmergencyStart { volume }
+        }
+        RawAudio::Stop => AudioAction::Stop,
+        RawAudio::EmergencyStop => AudioAction::EmergencyStop,
+        RawAudio::StreamStart {
+            host,
+            port,
+            key,
+            mode,
+        } if valid_stream_host(&host) && port != 0 => AudioAction::StreamStart {
+            host,
+            port,
+            key: decode_hex_key(&key)?,
+            mode: match mode.as_str() {
+                "media" => AudioStreamMode::Media,
+                "announcement" => AudioStreamMode::Announcement,
+                "assist" => AudioStreamMode::Assist,
+                "intercom" => AudioStreamMode::Intercom,
+                _ => return None,
+            },
+        },
+        RawAudio::StreamStop => AudioAction::StreamStop,
+        _ => return None,
+    })
+}
+
+fn parse_video(value: Value) -> Option<VideoStart> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RawVideo {
+        request_id: u32,
+        host: String,
+        port: u16,
+        key: String,
+    }
+
+    let raw: RawVideo = serde_json::from_value(value).ok()?;
+    if raw.request_id == 0 || raw.port == 0 || !valid_stream_host(&raw.host) {
+        return None;
+    }
+    Some(VideoStart {
+        request_id: raw.request_id,
+        host: raw.host,
+        port: raw.port,
+        key: decode_hex_key(&raw.key)?,
+    })
+}
+
 fn parse_command(message: &Value) -> Result<(String, Action, u64), Refusal> {
     let id = message["command_id"]
         .as_str()
@@ -187,6 +411,8 @@ fn parse_command(message: &Value) -> Result<(String, Action, u64), Refusal> {
                 brightness: value.brightness,
             }
         }
+        "audio" => Action::Audio(parse_audio(raw.value).ok_or_else(|| refuse(Reason::Invalid))?),
+        "video" => Action::Video(parse_video(raw.value).ok_or_else(|| refuse(Reason::Invalid))?),
         "wake" => return Err(refuse(Reason::Invalid)),
         _ => return Err(refuse(Reason::Unsupported)),
     };
@@ -294,6 +520,8 @@ pub struct Telemetry {
     pub free_heap: u32,
     pub reset_reason: ResetReason,
     pub backlight: Backlight,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<AudioTelemetry>,
 }
 
 impl Telemetry {
@@ -303,6 +531,7 @@ impl Telemetry {
             && !self.firmware_version.chars().any(char::is_control)
             && self.rssi_dbm.is_none_or(|dbm| (-127..=0).contains(&dbm))
             && self.backlight.is_valid()
+            && self.audio.is_none_or(AudioTelemetry::is_valid)
     }
 
     /// Reads a decrypted `telemetry` message.
@@ -359,6 +588,7 @@ impl TelemetryPacer {
             Some((sent_at, previous)) => {
                 let elapsed = now_ms.saturating_sub(*sent_at);
                 let changed = previous.backlight != current.backlight
+                    || previous.audio != current.audio
                     || previous.firmware_version != current.firmware_version
                     || previous.reset_reason != current.reset_reason
                     || match (previous.rssi_dbm, current.rssi_dbm) {
@@ -381,8 +611,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        Action, Backlight, Command, CommandGate, HEARTBEAT_MS, MIN_INTERVAL_MS, Reason,
-        ResetReason, Telemetry, TelemetryPacer, result_message,
+        Action, AudioAction, AudioStreamMode, Backlight, Command, CommandGate, HEARTBEAT_MS,
+        MIN_INTERVAL_MS, Reason, ResetReason, Telemetry, TelemetryPacer, result_message,
     };
 
     const NOW: u64 = 1_000_000_000;
@@ -448,6 +678,138 @@ mod tests {
                 .map(|c| c.action),
             Ok(Action::Wake)
         );
+    }
+
+    #[test]
+    fn video_starts_only_with_a_valid_endpoint_and_negotiated_capability() {
+        let video_key = (0..64)
+            .map(|index| char::from_digit(index % 16, 16).expect("hex digit"))
+            .collect::<String>();
+        let mut message = json!({
+            "type": "command", "command_id": "video", "name": "video",
+            "value": {"request_id": 7, "host": "192.0.2.1", "port": 5001,
+                "key": video_key},
+            "expires_at": NOW + 10,
+        });
+        assert!(matches!(
+            CommandGate::new().accept(&message, NOW, &["video"]),
+            Ok(Command {
+                action: Action::Video(super::VideoStart { request_id: 7, .. }),
+                ..
+            })
+        ));
+        assert_eq!(
+            CommandGate::new()
+                .accept(&message, NOW, &OFFERED)
+                .unwrap_err()
+                .reason,
+            Reason::Unsupported,
+        );
+        message["value"]["request_id"] = json!(0);
+        assert_eq!(
+            CommandGate::new()
+                .accept(&message, NOW, &["video"])
+                .unwrap_err()
+                .reason,
+            Reason::Invalid,
+        );
+    }
+
+    #[test]
+    fn audio_commands_are_typed_and_range_checked() {
+        let valid = [
+            (
+                json!({"operation":"set_output","enabled":true}),
+                AudioAction::SetOutput { enabled: true },
+            ),
+            (
+                json!({"operation":"set_volume","percent":0}),
+                AudioAction::SetVolume { percent: 0 },
+            ),
+            (
+                json!({"operation":"set_muted","muted":true}),
+                AudioAction::SetMuted { muted: true },
+            ),
+            (
+                json!({"operation":"set_input","enabled":false}),
+                AudioAction::SetInput { enabled: false },
+            ),
+            (
+                json!({"operation":"set_input_gain","gain_db":24}),
+                AudioAction::SetInputGain { gain_db: 24 },
+            ),
+            (
+                json!({"operation":"doorbell","volume":70}),
+                AudioAction::Doorbell { volume: 70 },
+            ),
+            (
+                json!({"operation":"emergency_start","volume":100}),
+                AudioAction::EmergencyStart { volume: 100 },
+            ),
+            (json!({"operation":"stop"}), AudioAction::Stop),
+            (
+                json!({"operation":"emergency_stop"}),
+                AudioAction::EmergencyStop,
+            ),
+            (
+                json!({"operation":"stream_start","host":"192.0.2.1","port":6055,
+                    "key":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+                    "mode":"assist"}),
+                AudioAction::StreamStart {
+                    host: "192.0.2.1".into(),
+                    port: 6055,
+                    key: core::array::from_fn(|index| u8::try_from(index).unwrap()),
+                    mode: AudioStreamMode::Assist,
+                },
+            ),
+            (
+                json!({"operation":"stream_start","host":"ha.local","port":6056,
+                    "key":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+                    "mode":"media"}),
+                AudioAction::StreamStart {
+                    host: "ha.local".into(),
+                    port: 6056,
+                    key: core::array::from_fn(|index| u8::try_from(index).unwrap()),
+                    mode: AudioStreamMode::Media,
+                },
+            ),
+            (json!({"operation":"stream_stop"}), AudioAction::StreamStop),
+        ];
+        for (index, (value, expected)) in valid.into_iter().enumerate() {
+            let message = json!({"type":"command", "command_id":format!("a{index}"),
+                "name":"audio", "value":value, "expires_at":NOW + 10});
+            assert_eq!(
+                CommandGate::new().accept(&message, NOW, &["audio"]),
+                Ok(Command {
+                    command_id: format!("a{index}"),
+                    action: Action::Audio(expected),
+                })
+            );
+        }
+        for (index, value) in [
+            json!({"operation":"set_volume","percent":101}),
+            json!({"operation":"set_input_gain","gain_db":-1}),
+            json!({"operation":"doorbell","volume":0}),
+            json!({"operation":"emergency_start","volume":101}),
+            json!({"operation":"emergency_stop","extra":true}),
+            json!({"operation":"play_url","url":"https://example.test/audio"}),
+            json!({"operation":"stream_start","host":"https://bad","port":6055,
+                "key":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+                "mode":"assist"}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let message = json!({"type":"command", "command_id":format!("bad{index}"),
+                "name":"audio", "value":value, "expires_at":NOW + 10});
+            assert_eq!(
+                CommandGate::new()
+                    .accept(&message, NOW, &["audio"])
+                    .expect_err("invalid audio command")
+                    .reason,
+                Reason::Invalid
+            );
+        }
     }
 
     #[test]
@@ -610,6 +972,7 @@ mod tests {
             free_heap: 60_000,
             reset_reason: ResetReason::PowerOn,
             backlight: Backlight::from_setting(80),
+            audio: None,
         }
     }
 

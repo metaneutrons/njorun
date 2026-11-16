@@ -13,12 +13,13 @@ from homeassistant.components.number import NumberEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .entity import NjorunSettingEntity
+from .entity import NjorunSettingEntity, NjorunTabletEntity
 from .model import NOTIFICATION_AUDIO_SEVERITIES, RANGES
-from .runtime import NjorunRuntime
+from .runtime import NjorunRuntime, RuntimeError
 
 _SETTING_KEYS = (
     "brightness",
@@ -63,6 +64,8 @@ def create_entities(runtime: NjorunRuntime, tablet_id: str) -> list[NumberEntity
             for severity in NOTIFICATION_AUDIO_SEVERITIES
             for field in ("volume", "interval_s")
         )
+    if capabilities.get("audio", {}).get("input_channels", 0) > 0:
+        entities.append(NjorunMicrophoneGainNumber(runtime, tablet_id))
     return entities
 
 
@@ -164,3 +167,50 @@ class NjorunNotificationAudioNumber(NjorunSettingEntity, NumberEntity):
         await self.runtime.async_set_notification_audio_field(
             self.tablet_id, self.severity, self.field, integer
         )
+
+
+class NjorunMicrophoneGainNumber(NjorunTabletEntity, NumberEntity):
+    """Live analog gain of the D1001 microphone codec."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_translation_key = "microphone_gain"
+    _attr_native_min_value = 0
+    _attr_native_max_value = 37
+    _attr_native_step = 1
+    _attr_native_unit_of_measurement = "dB"
+
+    def __init__(self, runtime: NjorunRuntime, tablet_id: str) -> None:
+        self.runtime = runtime
+        self.tablet_id = tablet_id
+        self._attr_unique_id = f"{tablet_id}_microphone_gain"
+
+    def supported_by(self, capabilities: dict[str, Any]) -> bool:
+        return capabilities.get("audio", {}).get("input_channels", 0) > 0
+
+    def _audio(self) -> dict[str, Any] | None:
+        telemetry = self.runtime.telemetry(self.tablet_id)
+        return telemetry.get("audio") if telemetry else None
+
+    @property
+    def available(self) -> bool:
+        return self.runtime.live_part_offered(self.tablet_id, "audio") and self._audio() is not None
+
+    @property
+    def native_value(self) -> float | None:
+        audio = self._audio()
+        return None if audio is None else float(audio["input_gain_db"])
+
+    async def async_set_native_value(self, value: float) -> None:
+        if not isinstance(value, (int, float)) or not math.isfinite(value) or int(value) != value:
+            raise HomeAssistantError("Microphone gain must be an integer")
+        gain = int(value)
+        if not 0 <= gain <= 37:
+            raise HomeAssistantError("Microphone gain must be between 0 and 37 dB")
+        try:
+            await self.runtime.async_send_command(
+                self.tablet_id,
+                "audio",
+                {"operation": "set_input_gain", "gain_db": gain},
+            )
+        except RuntimeError as err:
+            raise HomeAssistantError(str(err)) from err

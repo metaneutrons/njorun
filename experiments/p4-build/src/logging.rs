@@ -111,7 +111,7 @@ pub(crate) fn init() {
         .filter(|_| njorun_app_core::logging::is_crash_reset(&board::reset_reason()));
     let origin = Origin {
         host: format!("njorun-{}", board::station_mac()),
-        firmware: concat!(env!("CARGO_PKG_VERSION"), "-d1001").to_owned(),
+        firmware: crate::ota::VERSION.to_owned(),
         boot: board::log_boot(),
     };
     log::info!(target: "log", "boot {} on {} ({})", origin.boot, origin.host, origin.firmware);

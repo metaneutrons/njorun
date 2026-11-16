@@ -29,6 +29,8 @@ def _platform_modules():
     config_entries.ConfigEntry = type("ConfigEntry", (), {})
     core = types.ModuleType("homeassistant.core")
     core.HomeAssistant = type("HomeAssistant", (), {})
+    exceptions = types.ModuleType("homeassistant.exceptions")
+    exceptions.HomeAssistantError = type("HomeAssistantError", (Exception,), {})
     helpers = types.ModuleType("homeassistant.helpers")
     helpers.__path__ = []
     storage = types.ModuleType("homeassistant.helpers.storage")
@@ -74,6 +76,7 @@ def _platform_modules():
         "homeassistant": ha,
         "homeassistant.config_entries": config_entries,
         "homeassistant.core": core,
+        "homeassistant.exceptions": exceptions,
         "homeassistant.helpers": helpers,
         "homeassistant.helpers.storage": storage,
         "homeassistant.components": components,

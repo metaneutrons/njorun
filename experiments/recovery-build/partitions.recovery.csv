@@ -1,0 +1,6 @@
+# Measurement table only: no supported recovery/main boot topology is claimed.
+nvs, data, nvs, 0x9000, 0x10000,
+nvs_key, data, nvs_keys, 0x19000, 0x1000,
+otadata, data, ota, 0x1a000, 0x2000,
+phy_init, data, phy, 0x1c000, 0x1000,
+recovery, app, ota_0, 0x20000, 0x400000,
