@@ -77,6 +77,16 @@ dependencies:
     - esp32c61
     - esp32s31
     version: 2.7.0
+  espressif/esp_codec_dev:
+    component_hash: 4779f31a3ba3f9b38aee1afe6ccb9ba8f6108dc3a6e77d39d7d714e9a215371b
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.6.2
   espressif/esp_h264:
     component_hash: 3d60078419ceac61cd87579664ae6a5a9b9a42d6f2edf4e23d753af8d2a67da9
     dependencies:
@@ -344,6 +354,7 @@ dependencies:
     version: 2.0.0
 direct_dependencies:
 - esp_lcd_touch_gsl3670
+- espressif/esp_codec_dev
 - espressif/esp_hosted
 - espressif/esp_io_expander
 - espressif/esp_video
@@ -352,6 +363,6 @@ direct_dependencies:
 - espressif/mdns
 - idf
 - waveshare/esp_lcd_jd9365_8
-manifest_hash: ae4a0ec9942d9cda04a8e4f4efc10d883a2e51942bfd5309e809a233907ecb91
+manifest_hash: 9654a5b7eb6c493a53a42d9d48b4353c193cf70c19992d8c8931654d724c1199
 target: esp32p4
 version: 3.0.0

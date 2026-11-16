@@ -145,6 +145,29 @@ class ProfileTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ConfigurationError):
                 model.validate_settings(dict(model.DEFAULTS, **invalid))
 
+    def test_audio_capabilities_are_explicit_and_bounded(self):
+        audio = {
+            "input_channels": 2,
+            "output_channels": 1,
+            "duplex": True,
+            "sample_rates": [16000],
+            "formats": ["pcm_s16le"],
+            "signals": ["doorbell", "emergency"],
+        }
+        capabilities = dict(CAPABILITIES, live=["audio"], audio=audio)
+        self.assertEqual(model.validate_capabilities(capabilities), capabilities)
+        for invalid in (
+            dict(audio, input_channels=5),
+            dict(audio, output_channels=0, duplex=True),
+            dict(audio, sample_rates=[16000, 16000]),
+            dict(audio, sample_rates=[7999]),
+            dict(audio, formats=["float32"]),
+            dict(audio, signals=["fire"]),
+            dict(audio, extra=True),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ConfigurationError):
+                model.validate_capabilities(dict(CAPABILITIES, audio=invalid))
+
     def test_restore_migrates_legacy_palettes_and_preserves_partial_overrides(self):
         self.config.set_overrides("one", {"color_scheme": "high_contrast"}, self.config.revision)
         older = self.config.dump()
@@ -157,6 +180,7 @@ class ProfileTests(unittest.TestCase):
                 "reduced_motion",
                 "camera_motion_enabled",
                 "camera_motion_sensitivity",
+            "intercom_camera",
                 "entity_names",
                 "room_names",
                 "room_icons",
@@ -175,6 +199,7 @@ class ProfileTests(unittest.TestCase):
         self.assertTrue(contrast["increased_contrast"])
         self.assertTrue(contrast["camera_motion_enabled"])
         self.assertEqual(contrast["camera_motion_sensitivity"], 80)
+        self.assertEqual(contrast["intercom_camera"], "")
         legacy_override = restored.snapshot("one").settings
         self.assertEqual(legacy_override["light_color_scheme"], "njorun")
         self.assertEqual(legacy_override["dark_color_scheme"], "njorun")

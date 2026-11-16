@@ -13,6 +13,7 @@ use serde_json::Value;
 
 pub mod actions;
 pub mod attributes;
+pub mod audio;
 pub mod catalog_confirmation;
 pub mod controls;
 pub mod display;

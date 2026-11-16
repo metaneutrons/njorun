@@ -50,6 +50,7 @@
           "dark_color_scheme": "Dunkles Farbschema",
           "increased_contrast": "Erhöhter Kontrast",
           "reduced_motion": "Weniger Bewegung",
+          "intercom_camera": "Kamera der Türsprechanlage",
           "language": "Sprache",
           "idle_timeout": "Inaktivität bis Ruhemodus (Sekunden)",
           "idle_brightness": "Helligkeit im Ruhemodus",
@@ -82,6 +83,7 @@
           "dark_color_scheme": "Dunkles Farbschema",
           "increased_contrast": "Erhöhter Kontrast",
           "reduced_motion": "Weniger Bewegung",
+          "intercom_camera": "Kamera der Türsprechanlage",
           "language": "Sprache",
           "idle_timeout": "Inaktivität bis Ruhemodus (Sekunden)",
           "idle_brightness": "Helligkeit im Ruhemodus",
@@ -302,6 +304,9 @@
       },
       "camera_motion_enabled": {
         "name": "Kamera · Aufwecken bei Bewegung"
+      },
+      "microphone": {
+        "name": "Audio · Mikrofon"
       }
     },
     "number": {
@@ -319,6 +324,24 @@
       },
       "camera_motion_sensitivity": {
         "name": "Kamera · Bewegungsempfindlichkeit"
+      },
+      "microphone_gain": {
+        "name": "Audio · Mikrofonverstärkung"
+      }
+    },
+    "media_player": {
+      "speaker": {
+        "name": "Audio · Lautsprecher"
+      }
+    },
+    "assist_satellite": {
+      "assist": {
+        "name": "Audio · Assist"
+      }
+    },
+    "siren": {
+      "emergency": {
+        "name": "Audio · Ergänzender Gefahrenalarm"
       }
     },
     "button": {
@@ -327,6 +350,9 @@
       },
       "wake": {
         "name": "Jetzt aufwecken"
+      },
+      "doorbell": {
+        "name": "Audio · Türklingel abspielen"
       }
     },
     "light": {

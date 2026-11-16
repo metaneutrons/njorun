@@ -16,7 +16,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .entity import NjorunTabletEntity
-from .runtime import NjorunRuntime
+from .runtime import NjorunRuntime, RuntimeError
 
 
 async def async_setup_entry(
@@ -34,6 +34,9 @@ def create_entities(runtime: NjorunRuntime, tablet_id: str) -> list[ButtonEntity
     entities: list[ButtonEntity] = [NjorunUseProfileValuesButton(runtime, tablet_id)]
     if "wake" in runtime.configuration.tablets[tablet_id]["capabilities"].get("live", ()):
         entities.append(NjorunWakeButton(runtime, tablet_id))
+    audio = runtime.configuration.tablets[tablet_id]["capabilities"].get("audio", {})
+    if "doorbell" in audio.get("signals", ()):
+        entities.append(NjorunDoorbellButton(runtime, tablet_id))
     return entities
 
 
@@ -77,5 +80,33 @@ class NjorunWakeButton(NjorunTabletEntity, ButtonEntity):
     async def async_press(self) -> None:
         try:
             await self.runtime.async_send_command(self.tablet_id, "wake")
+        except RuntimeError as err:
+            raise HomeAssistantError(str(err)) from err
+
+
+class NjorunDoorbellButton(NjorunTabletEntity, ButtonEntity):
+    """Play the bundled doorbell chime without fetching an external asset."""
+
+    _attr_translation_key = "doorbell"
+
+    def __init__(self, runtime: NjorunRuntime, tablet_id: str) -> None:
+        self.runtime = runtime
+        self.tablet_id = tablet_id
+        self._attr_unique_id = f"{tablet_id}_doorbell"
+
+    def supported_by(self, capabilities: dict[str, Any]) -> bool:
+        return "doorbell" in capabilities.get("audio", {}).get("signals", ())
+
+    @property
+    def available(self) -> bool:
+        return self.runtime.live_part_offered(self.tablet_id, "audio")
+
+    async def async_press(self) -> None:
+        try:
+            await self.runtime.async_send_command(
+                self.tablet_id,
+                "audio",
+                {"operation": "doorbell", "volume": 80},
+            )
         except RuntimeError as err:
             raise HomeAssistantError(str(err)) from err

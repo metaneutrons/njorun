@@ -200,6 +200,9 @@ export struct DetailsItem {
     actions: [ActionItem],
     camera-image: image,
     camera-loading: bool,
+    intercom-available: bool,
+    intercom-active: bool,
+    intercom-pending: bool,
 }
 
 component ActionButton inherits Rectangle {
@@ -1247,6 +1250,8 @@ component SetupProgressIndicator inherits Rectangle {
     width: 116px;
     height: 28px;
     background: transparent;
+    in property <color> active-color: Palette.accent-line;
+    in property <color> inactive-color: Palette.dot-off;
     private property <int> phase: 0;
 
     Timer {
@@ -1255,17 +1260,247 @@ component SetupProgressIndicator inherits Rectangle {
         triggered => { root.phase = Math.mod(root.phase + 1, 3); }
     }
 
-    HorizontalLayout {
-        alignment: center;
-        spacing: 12px;
-        for dot[index] in 3: Rectangle {
-            width: index == root.phase ? 18px : 13px;
-            height: self.width;
-            border-radius: self.width / 2;
-            background: index == root.phase ? Palette.accent-line : Palette.dot-off;
-            animate width { duration: Palette.reduced-motion ? 0ms : 140ms; }
-            animate background { duration: Palette.reduced-motion ? 0ms : 140ms; }
+    for dot[index] in 3: Rectangle {
+        width: index == root.phase ? 18px : 13px;
+        height: self.width;
+        x: (root.width - self.width) / 2 + (index - 1) * 27px;
+        y: (root.height - self.height) / 2;
+        border-radius: self.width / 2;
+        background: index == root.phase ? root.active-color : root.inactive-color;
+        animate width { duration: Palette.reduced-motion ? 0ms : 140ms; }
+        animate background { duration: Palette.reduced-motion ? 0ms : 140ms; }
+    }
+}
+
+component BootConnectionStatus inherits Rectangle {
+    in property <string> stage;
+    in property <string> target;
+    in property <string> error-message;
+    in property <string> status-override;
+    in property <bool> german;
+    in property <bool> compact;
+    private property <bool> failed: root.error-message != "";
+    private property <string> status-text: root.failed
+        ? (root.german ? "Verbindung fehlgeschlagen" : "Connection failed")
+        : root.status-override != "" ? root.status-override
+        : root.stage == "boot" ? (root.german ? "Njörun startet …" : "Starting Njörun…")
+        : root.stage == "connecting" ? (root.german ? "WLAN wird verbunden …" : "Connecting to Wi-Fi…")
+        : root.stage == "discovering" ? (root.german ? "Home Assistant wird gesucht …" : "Looking for Home Assistant…")
+        : (root.german ? "Verbinde mit Home Assistant …" : "Connecting to Home Assistant…");
+    background: transparent;
+
+    VerticalLayout {
+        alignment: start;
+        spacing: root.compact ? 8px : 12px;
+
+        Rectangle {
+            height: root.compact ? 30px : 36px;
+            background: transparent;
+            if !root.failed: SetupProgressIndicator {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                active-color: #75e0c2;
+                inactive-color: #668b92;
+            }
+            if root.failed: Rectangle {
+                width: parent.height;
+                height: self.width;
+                x: (parent.width - self.width) / 2;
+                border-radius: self.width / 2;
+                border-width: 2px;
+                border-color: #ffb4ac;
+                background: #4d2525;
+                Text {
+                    text: "!";
+                    color: #ffb4ac;
+                    font-size: root.compact ? 21px : 25px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
         }
+
+        Text {
+            text: root.status-text;
+            color: root.failed ? #ffb4ac : #edf8f5;
+            font-size: root.compact ? 32px : 42px;
+            font-weight: 650;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        if root.target != "": Text {
+            text: root.target;
+            color: #a8c4c7;
+            font-size: root.compact ? 20px : 25px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        if root.failed: Text {
+            text: root.error-message;
+            color: #ffb4ac;
+            font-size: root.compact ? 20px : 25px;
+            line-height-factor: 1.25;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component BootScreen inherits Rectangle {
+    in property <string> version;
+    in property <bool> german;
+    in property <string> stage: "boot";
+    in property <string> target;
+    in property <string> error-message;
+    in property <string> status-override;
+    private property <bool> compact: root.height < 700px;
+    private property <bool> wide: root.width > root.height;
+    private property <length> mark-size: root.compact ? 112px : root.wide ? 144px : 192px;
+    private property <length> footer-margin: root.compact ? 20px : 36px;
+    background: #0c1d27;
+
+    identity := VerticalLayout {
+        width: min(parent.width - 48px, 540px);
+        height: root.mark-size + (root.compact ? 107px : 124px);
+        alignment: start;
+        x: (parent.width - self.width) / 2;
+        y: max(24px, root.height * (root.compact ? 0.08 : root.wide ? 0.12 : 0.20));
+        spacing: 6px;
+
+        Rectangle {
+            height: root.mark-size;
+            Image {
+                width: root.mark-size;
+                height: root.mark-size;
+                x: (parent.width - self.width) / 2;
+                source: @image-url("../../../assets/brand/mark.svg");
+                image-fit: contain;
+            }
+        }
+        Text {
+            height: root.compact ? 47px : 64px;
+            text: "Njörun";
+            color: #edf8f5;
+            font-size: root.compact ? 38px : 52px;
+            font-weight: 600;
+            letter-spacing: -0.7px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Text {
+            height: 22px;
+            text: "© 2026 Fabian Schmieder";
+            color: #a8c4c7;
+            font-size: root.compact ? 12px : 15px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Text {
+            height: 20px;
+            text: "Version " + root.version;
+            color: #86a7ab;
+            font-size: root.compact ? 12px : 14px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    BootConnectionStatus {
+        x: (parent.width - self.width) / 2;
+        y: identity.y + identity.height + (root.compact ? 38px : root.wide ? 56px : 72px);
+        width: min(parent.width - 48px, 704px);
+        height: max(0px, footer.y - self.y - 16px);
+        compact: root.compact;
+        stage: root.stage;
+        target: root.target;
+        error-message: root.error-message;
+        german: root.german;
+        status-override: root.status-override;
+    }
+
+    footer := Rectangle {
+        x: 20px;
+        y: parent.height - self.height - root.footer-margin;
+        width: parent.width - 40px;
+        height: root.compact ? 24px : 28px;
+        background: transparent;
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            Rectangle {
+                width: root.compact ? 16px : 18px;
+                height: parent.height;
+                background: transparent;
+                Image {
+                    width: parent.width;
+                    height: self.width;
+                    y: (parent.height - self.height) / 2;
+                    source: @image-url("../../../assets/icons/github.svg");
+                    image-fit: contain;
+                }
+            }
+            Text {
+                text: "Licensed under the GPL‑3.0 · Source code on GitHub";
+                color: #86a7ab;
+                font-size: root.compact ? 11px : 13px;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+component StatusMarquee inherits Rectangle {
+    in property <string> text;
+    in property <color> text-color;
+    in property <length> font-size: 18px;
+    in property <bool> center-short: false;
+    out property <length> natural-width: label.preferred-width;
+    private property <length> travel: max(0px, root.natural-width - root.width);
+    private property <length> offset: 0px;
+    private property <int> pause-ticks: 27;
+    min-width: 0px;
+    background: transparent;
+    clip: true;
+
+    function reset-scroll() {
+        root.offset = 0px;
+        root.pause-ticks = 27;
+    }
+    changed text => { root.reset-scroll(); }
+    changed travel => { root.reset-scroll(); }
+
+    Timer {
+        interval: 45ms;
+        running: !Palette.reduced-motion && root.travel > 0px;
+        triggered => {
+            if root.pause-ticks > 0 {
+                root.pause-ticks -= 1;
+            } else if root.offset >= root.travel {
+                root.reset-scroll();
+            } else {
+                root.offset = min(root.offset + 2px, root.travel);
+                if root.offset >= root.travel {
+                    root.pause-ticks = 27;
+                }
+            }
+        }
+    }
+
+    label := Text {
+        x: root.travel > 0px
+            ? (Palette.reduced-motion ? 0px : -root.offset)
+            : (root.center-short ? (root.width - self.width) / 2 : 0px);
+        width: Palette.reduced-motion && root.travel > 0px ? root.width : self.preferred-width;
+        height: parent.height;
+        text: root.text;
+        color: root.text-color;
+        font-size: root.font-size;
+        vertical-alignment: center;
+        overflow: Palette.reduced-motion ? elide : clip;
     }
 }
 
@@ -1284,6 +1519,7 @@ export component MainWindow inherits Window {
     in-out property <bool> reduced-motion <=> Palette.reduced-motion;
     in property <bool> german: false;
     in property <bool> boot-screen: true;
+    in property <string> boot-version: "0.1.0";
     in property <bool> connection-ready: false;
     in property <string> network-link: "";
     in property <bool> management-degraded: false;
@@ -1323,6 +1559,8 @@ export component MainWindow inherits Window {
     in property <string> media-timing;
     in property <image> entity-image;
     in property <string> image-status;
+    in property <bool> camera-live-supported;
+    in property <string> camera-live-mode;
     in-out property <bool> editing-controls: false;
     in property <bool> details-fullscreen: false;
     in property <bool> display-off: false;
@@ -1386,36 +1624,12 @@ export component MainWindow inherits Window {
         triggered => { root.indicator-phase = !root.indicator-phase; }
     }
 
-    if boot-screen: Rectangle {
-        background: #0c1d27;
-        VerticalLayout {
-            alignment: center;
-            spacing: 20px;
-            Image {
-                source: @image-url("../../../assets/brand/boot.svg");
-                image-fit: contain;
-                width: min(parent.width * 0.82, parent.height * 0.74);
-                height: min(parent.width * 0.82, parent.height * 0.74);
-            }
-            HorizontalLayout {
-                alignment: center;
-                spacing: 12px;
-                Rectangle {
-                    width: 10px;
-                    height: 10px;
-                    border-radius: 5px;
-                    background: root.indicator-phase ? #75e0c2 : #2d7f76;
-                }
-                Text {
-                    text: root.connection-text == ""
-                        ? (root.german ? "Njörun startet" : "Starting Njörun")
-                        : root.connection-text;
-                    color: #a8c4c7;
-                    font-size: 15px;
-                    vertical-alignment: center;
-                }
-            }
-        }
+    if root.boot-screen: BootScreen {
+        width: parent.width;
+        height: parent.height;
+        version: root.boot-version;
+        german: root.german;
+        status-override: root.connection-text;
     }
     if !boot-screen && root.pairing-stage == "": VerticalLayout {
         spacing: 0px;
@@ -1485,11 +1699,10 @@ export component MainWindow inherits Window {
                 : root.omitted-entities + " entities not shown. Refine the selection in Home Assistant.";
             color: Palette.warning; font-size: 18px; wrap: word-wrap;
         }
-        if !root.connection-ready || root.management-degraded: Text {
+        if (!root.connection-ready || root.management-degraded) && root.connection-text != "": StatusMarquee {
+            height: 30px;
             text: root.connection-text;
-            color: Palette.warning;
-            font-size: 18px;
-            wrap: word-wrap;
+            text-color: Palette.warning;
         }
 
         if landscape: HorizontalLayout {
@@ -1888,6 +2101,45 @@ export component MainWindow inherits Window {
                         if root.use-entity-controls && root.image-status != "": Text {
                             text: root.image-status; color: Palette.muted; font-size: 20px; wrap: word-wrap;
                         }
+                        if root.use-entity-controls && root.details-data.control == "camera"
+                            && (root.camera-live-supported || root.details-data.intercom-available): VerticalLayout {
+                            spacing: 10px;
+                            if root.camera-live-mode != "": Text {
+                                text: root.camera-live-mode == "live"
+                                    ? (root.german ? "Livebild" : "Live video")
+                                    : (root.german ? "Livebild wird geladen …" : "Connecting to live video…");
+                                color: root.camera-live-mode == "live" ? Palette.accent : Palette.muted;
+                                font-size: 20px;
+                                font-weight: 650;
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                if root.camera-live-supported: ActionButton {
+                                    label: root.camera-live-mode != ""
+                                        ? (root.german ? "Livebild schließen" : "Close live video")
+                                        : (root.german ? "Live ansehen" : "Watch live");
+                                    icon: root.camera-live-mode == "" ? Icons.control("play") : Icons.control("stop");
+                                    primary: root.camera-live-mode == "";
+                                    enabled: root.controls-available && !root.details-data.intercom-pending;
+                                    clicked => {
+                                        root.detail-action(root.details-data.entity-id,
+                                            root.camera-live-mode == "" ? "camera_live_start" : "camera_live_stop", "");
+                                    }
+                                }
+                                if root.details-data.intercom-available: ActionButton {
+                                    label: root.details-data.intercom-active
+                                        ? (root.german ? "Gespräch beenden" : "End call")
+                                        : (root.german ? "Sprechen" : "Talk");
+                                    icon: @image-url("../../../assets/icons/media-microphone.svg");
+                                    enabled: root.controls-available && !root.details-data.intercom-pending;
+                                    danger: root.details-data.intercom-active;
+                                    clicked => {
+                                        root.detail-action(root.details-data.entity-id,
+                                            root.details-data.intercom-active ? "intercom_stop" : "intercom_start", "");
+                                    }
+                                }
+                            }
+                        }
                         if root.media-title != "" && root.use-entity-controls: VerticalLayout {
                             spacing: 8px;
                             Text { text: root.media-title; color: Palette.text; font-size: 32px; font-weight: 600; wrap: word-wrap; }
@@ -2098,9 +2350,26 @@ export component MainWindow inherits Window {
                                     clicked => { root.detail-action(root.details-data.entity-id, "refresh_camera", ""); }
                                 }
                             }
+                            if root.details-data.intercom-available: ActionButton {
+                                label: root.details-data.intercom-active
+                                    ? (root.german ? "Gespräch beenden" : "End call")
+                                    : (root.german ? "Sprechen" : "Talk");
+                                enabled: root.details-data.controls-enabled && !root.details-data.intercom-pending;
+                                icon: @image-url("../../../assets/icons/media-microphone.svg");
+                                primary: !root.details-data.intercom-active;
+                                danger: root.details-data.intercom-active;
+                                dark-mode: root.dark-mode;
+                                clicked => {
+                                    root.detail-action(
+                                        root.details-data.entity-id,
+                                        root.details-data.intercom-active ? "intercom_stop" : "intercom_start",
+                                        ""
+                                    );
+                                }
+                            }
                             ActionButton {
-                                label: root.german ? "Aktualisieren" : "Refresh";
-                                enabled: root.details-data.controls-enabled;
+                                label: root.german ? "Bild aktualisieren" : "Refresh image";
+                                enabled: root.details-data.controls-enabled && !root.details-data.intercom-pending;
                                 icon: @image-url("../../../assets/icons/reload.svg");
                                 dark-mode: root.dark-mode;
                                 clicked => { root.detail-action(root.details-data.entity-id, "refresh_camera", ""); }
@@ -2140,17 +2409,18 @@ export component MainWindow inherits Window {
     if !boot-screen && (inspect-status || command-warning): Rectangle {
         x: parent.width - self.width - 14px;
         y: root.height < 360px ? 14px : root.height < 440px ? 62px : 82px;
-        width: min(parent.width - 28px, message.preferred-width + 24px);
+        width: min(parent.width - 28px, message.natural-width + 24px);
         height: 48px;
         background: Palette.soft;
         border-radius: 8px;
-        message := Text {
+        message := StatusMarquee {
+            x: 12px;
+            width: parent.width - 24px;
+            height: parent.height;
             text: root.connection-text;
-            color: Palette.text;
+            text-color: Palette.text;
             font-size: 16px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            wrap: word-wrap;
+            center-short: true;
         }
     }
     if !boot-screen && inspect-status && allow-forget: Rectangle {
@@ -2557,6 +2827,30 @@ component WifiSignal inherits Rectangle {
     }
 }
 
+component BrandLockup inherits Rectangle {
+    in property <length> mark-size: 42px;
+    in property <length> word-size: 24px;
+    background: transparent;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 10px;
+        Image {
+            width: root.mark-size;
+            height: root.mark-size;
+            source: @image-url("../../../assets/brand/mark.svg");
+            image-fit: contain;
+        }
+        Text {
+            text: "Njörun";
+            color: Palette.text;
+            font-size: root.word-size;
+            font-weight: 600;
+            letter-spacing: -0.35px;
+            vertical-alignment: center;
+        }
+    }
+}
+
 export component CommissioningWindow inherits Window {
     default-font-family: "Inter";
     in-out property <string> color-scheme <=> Palette.scheme;
@@ -2591,6 +2885,9 @@ export component CommissioningWindow inherits Window {
     in property <bool> landscape: false;
     in property <string> network-link: "wifi";
     in property <string> clock-time: "--:--";
+    in property <string> boot-version: "0.1.0";
+    private property <bool> showing-boot: root.stage == "boot" || root.stage == "connecting"
+        || root.stage == "discovering" || root.stage == "authorizing" || root.stage == "loading";
 
     callback wifi-selected(int);
     callback instance-selected(int);
@@ -2604,21 +2901,19 @@ export component CommissioningWindow inherits Window {
     callback toggle-static-ip();
     callback input-cursor-positioned(int);
 
-    background: root.stage == "boot" ? #0c1d27 : Palette.page;
+    background: Palette.page;
     width: root.viewport-width * 1px;
     height: root.viewport-height * 1px;
-    if root.stage == "boot": Rectangle {
-        background: #0c1d27;
-        Image {
-            width: min(parent.width * 0.72, parent.height * 0.64);
-            height: self.width;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            source: @image-url("../../../assets/brand/boot.svg");
-            image-fit: contain;
-        }
+    if root.showing-boot: BootScreen {
+        width: parent.width;
+        height: parent.height;
+        version: root.boot-version;
+        german: root.german;
+        stage: root.stage;
+        target: root.stage == "connecting" ? root.selected-wifi : root.selected-instance;
+        error-message: root.error-message;
     }
-    if root.stage != "boot": VerticalLayout {
+    if !root.showing-boot: VerticalLayout {
         padding-left: root.landscape ? 34px : 22px;
         padding-right: root.landscape ? 34px : 22px;
         padding-top: root.landscape ? 18px : 14px;
@@ -2628,13 +2923,12 @@ export component CommissioningWindow inherits Window {
         Rectangle {
             height: root.oobe && root.width < 760px ? 116px : 72px;
             background: transparent;
-            Image {
-                source: Palette.dark ? @image-url("../../../assets/brand/wordmark-dark.svg") : @image-url("../../../assets/brand/wordmark-light.svg");
+            BrandLockup {
                 x: 0px;
                 width: root.landscape ? 174px : 152px;
-                height: self.width / 2.7143;
-                y: (64px - self.height) / 2;
-                image-fit: contain;
+                height: 64px;
+                mark-size: root.landscape ? 44px : 40px;
+                word-size: root.landscape ? 25px : 23px;
             }
             if root.oobe: Rectangle {
                 x: root.width < 760px ? 0px : (parent.width - self.width) / 2;
@@ -2883,46 +3177,6 @@ export component CommissioningWindow inherits Window {
                 german: root.german;
                 key-pressed(value) => { root.key-pressed(value); }
             }
-        }
-
-        if root.stage == "connecting" || root.stage == "discovering" || root.stage == "authorizing" || root.stage == "loading": VerticalLayout {
-            alignment: center;
-            spacing: 18px;
-            Rectangle { vertical-stretch: 1; background: transparent; }
-            Rectangle {
-                height: 28px;
-                background: transparent;
-                SetupProgressIndicator {
-                    x: (parent.width - self.width) / 2;
-                }
-            }
-            Text {
-                text: root.stage == "connecting"
-                    ? (root.german ? "WLAN wird verbunden …" : "Connecting to Wi-Fi…")
-                    : root.stage == "discovering"
-                        ? (root.german ? "Home Assistant wird gesucht …" : "Looking for Home Assistant…")
-                        : root.stage == "loading"
-                            ? (root.german ? "Dein Zuhause wird geladen …" : "Loading your home…")
-                            : (root.german ? "Home Assistant wird kontaktiert …" : "Contacting Home Assistant…");
-                color: Palette.text;
-                font-size: root.landscape ? 29px : 27px;
-                font-weight: 650;
-                horizontal-alignment: center;
-            }
-            Text {
-                text: root.stage == "connecting" ? root.selected-wifi : root.selected-instance;
-                color: Palette.muted;
-                font-size: 18px;
-                horizontal-alignment: center;
-            }
-            if root.error-message != "": Text {
-                text: root.error-message;
-                color: Palette.error;
-                font-size: 16px;
-                horizontal-alignment: center;
-                wrap: word-wrap;
-            }
-            Rectangle { vertical-stretch: 1; background: transparent; }
         }
 
         if root.stage == "discovery": VerticalLayout {

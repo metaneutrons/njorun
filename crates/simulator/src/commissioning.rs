@@ -373,6 +373,7 @@ fn run_with_mode(
     mode: &AuthorizationMode,
 ) -> Result<SavedCommissioning, String> {
     let ui = CommissioningWindow::new().map_err(|error| error.to_string())?;
+    ui.set_boot_version(env!("CARGO_PKG_VERSION").into());
     let physical_preview = crate::physical_preview_requested();
     let (viewport_width, viewport_height) =
         crate::preview_dimensions(width, height, physical_preview);

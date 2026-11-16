@@ -30,6 +30,12 @@ WS_SESSION_FRAME = "njorun/session_frame"
 WS_INSTALL = "njorun/install"
 WS_INSTALL_STATUS = "njorun/install_status"
 WS_ANNOUNCE = "njorun/announce"
+WS_INTERCOM_START = "njorun/intercom/start"
+WS_INTERCOM_STOP = "njorun/intercom/stop"
+WS_INTERCOM_STATUS = "njorun/intercom/status"
+WS_VIDEO_SUPPORT = "njorun/video/support"
+WS_VIDEO_START = "njorun/video/start"
+WS_VIDEO_STOP = "njorun/video/stop"
 
 # Tablets waiting for an administrator: kept in memory, re-announced by the tablet.
 ANNOUNCE_TTL = 10 * 60

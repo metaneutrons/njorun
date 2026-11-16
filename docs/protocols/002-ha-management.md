@@ -72,7 +72,7 @@ tablet creates a new one.
 Decision D8 of [plan 003](../plans/003-d1001-ha-management.md). The `confirm`
 message may carry `capabilities`, the same object as in `njorun/announce` (schema
 of `validate_capabilities`: `orientations`, `brightness`, optionally `live`,
-`ota`, `network` and boolean `camera_motion`). `camera_motion: true` is the gate
+`ota`, `network`, `audio` and boolean `camera_motion`). `camera_motion: true` is the gate
 for the camera motion switch and sensitivity number; absent or false means HA
 does not expose them. Because it is inside the encrypted frame, the tablet key proven in the
 handshake authenticates it. An older firmware omits the field; HA then keeps the
@@ -89,7 +89,7 @@ flag of the subscribe result:
    configuration in one atomic write and raises the configuration revision and the
    tablet's revision as for any change. It then creates or removes the entities
    that depend on capabilities and offers the parts it implements (`wake`,
-   `backlight`, `telemetry`; a tablet cannot claim any other).
+   `backlight`, `telemetry`, `audio`; a tablet cannot claim any other).
 4. If a setting would become invalid, HA keeps the old capabilities and the
    session, logs a warning and raises a repair issue naming the tablet. The
    issue clears when a later confirmation reports capabilities that fit or the
@@ -195,7 +195,7 @@ rejected messages for the Rust and Python tests.
 | --- | --- | --- |
 | `command` | HA | `command_id`, `name`, `value`, `expires_at` |
 | `command_result` | tablet | `command_id`, `ok`, `reason` |
-| `telemetry` | tablet | `firmware_version`, `uptime_s`, `rssi_dbm`, `free_heap`, `reset_reason`, `backlight` |
+| `telemetry` | tablet | `firmware_version`, `uptime_s`, `rssi_dbm`, `free_heap`, `reset_reason`, `backlight`, optional `audio` |
 
 Each message has exactly these fields plus `type`; others are rejected. `downgrade` is
 optional and a boolean; a missing one means `false`.
@@ -203,9 +203,15 @@ optional and a boolean; a missing one means `false`.
 **Commands.** `command_id` follows the operation ID rules and is a fresh UUID hex
 from HA. `expires_at` is integer Unix seconds, ten seconds after sending. `name`
 is `wake` (`value` is `null`: leave idle or screensaver as a touch would, without
-a touch) or `backlight` (`value` is `{on, brightness}`, `on` boolean, `brightness`
+a touch), `backlight` (`value` is `{on, brightness}`, `on` boolean, `brightness`
 an optional integer from 0 to 100, where an absent value keeps the current level;
-`on: false` is the manual-off of the blueprint). The tablet validates the whole
+`on: false` is the manual-off of the blueprint), or `audio`. Audio values use one
+strict `operation`: `set_output`, `set_volume`, `set_muted`, `set_input`,
+`set_input_gain`, `doorbell`, `emergency_start`, `stop`, `emergency_stop`,
+`stream_start` or `stream_stop`. A stream start carries only an endpoint host,
+port, 32-byte hex session key and the mode `media`, `announcement`, `assist` or
+`intercom`; no PCM, media URL or bearer token crosses the management session.
+The tablet validates the whole
 message before acting. It answers every command with one `command_result`:
 `ok: true` with `reason: null`, or `ok: false` with `reason` one of `expired`,
 `duplicate`, `unsupported`, `invalid` or `failed`. A command whose `command_id`
@@ -229,7 +235,9 @@ replaces it.
 is an integer from -127 to 0 or `null` without a Wi-Fi link, `reset_reason` is
 one of `power_on`, `software`, `panic`, `watchdog`, `brownout`, `deep_sleep`,
 `external` or `unknown`, and `backlight` is `{on, brightness}` with the actual
-level from 0 to 100. Telemetry contains no identifiers, addresses, keys, tokens
+level from 0 to 100. Optional `audio` reports the hardware gates, output volume,
+input gain and focus owner (`idle`, `media`, `assist`, `doorbell`, `intercom` or
+`emergency`). Telemetry contains no identifiers, addresses, keys, tokens
 or log text. A message is at most 512 bytes of JSON. The tablet sends one right
 after the session is confirmed, whenever the backlight changes (also after a
 command, a touch wake or an idle change), when the signal moves by 6 dB or more,
@@ -237,7 +245,7 @@ and otherwise every 60 seconds; at most one message every 5 seconds. HA keeps
 only the latest telemetry in memory and discards it with the session.
 
 **Gating and negotiation.** The tablet's capabilities carry an optional `live`
-list of the supported parts: `wake`, `backlight` and `telemetry` (`backlight`
+list of the supported parts: `wake`, `backlight`, `telemetry` and `audio` (`backlight`
 implies a brightness actuator). A missing list means none; existing enrollments
 keep it empty until the tablet is approved again, like D4. HA answers
 `njorun/session_subscribe` with `{session_id, live}`, where `live` lists the
@@ -246,8 +254,58 @@ without D6 omits `live`, which means none. The tablet sends no `telemetry` and
 `command_result` unless `live` lists the part, and answers a command for another
 part with `unsupported`. This keeps a newer tablet from sending frames that an
 older integration would treat as a violation and close the session for. HA
-creates the Wake now button, the Backlight light and the diagnostic sensors only
-for the parts in `live` and sends only those commands.
+creates the Wake now button, the Backlight light, diagnostic sensors and the
+capability-gated audio entities only for the parts in `live` and sends only those commands.
+
+**Binary audio transport.** High-rate media never uses this JSON protocol. For each
+stream HA binds a fresh UDP endpoint, generates a random 32-byte key and sends both in the
+encrypted `stream_start`. Packets have magic `NJA1`, a type, a monotonically increasing
+32-bit sequence, a maximum 1,280-byte payload and a 16-byte truncated HMAC-SHA256 tag.
+The first authenticated packet pins the peer. Queues are bounded; stale conversational
+input is dropped rather than growing memory. `END`, disconnect, preemption or
+`stream_stop` destroys the ephemeral endpoint and key. Media and announcements are
+output-only; Assist and intercom require the independently enabled microphone privacy
+switch. The firmware boots with microphone capture disabled.
+
+**Door intercom control.** A profile may select exactly one `camera.*` entity through
+`intercom_camera`; an empty value disables talkback. The tablet's authenticated Home
+Assistant WebSocket uses `njorun/intercom/start`, `njorun/intercom/stop` and
+`njorun/intercom/status`, each with its own `tablet_id`. A normal user may address only the
+tablet bound to that user; an administrator may address any configured tablet. Results expose
+only `state` (`idle`, `starting`, `active`, `stopping` or `error`), the selected camera entity
+ID and a bounded error message. Signalling, ICE data, PCM keys and media never appear in a
+result.
+
+Start returns `starting` before negotiation so that the tablet's single Home Assistant
+WebSocket remains free to receive the encrypted `stream_start` command. The tablet polls
+status while starting or stopping. The integration first requires the tablet's duplex-audio
+capability and the camera's current `two_way_audio` capability, then negotiates through Home
+Assistant 2026.11's public camera WebRTC entity API. `two_way_audio` is still a Labs-preview
+capability in that Home Assistant release; its absence is a hard refusal, not a private
+go2rtc fallback. Stop and integration unload close WebRTC, UDP, the temporary microphone
+gate and all background tasks idempotently.
+
+**Live camera video.** A tablet first probes `njorun/video/support`. The optional
+`video` live part is advertised only to an integration that answers positively,
+and is negotiated for that session without persisting a new capability.
+`njorun/video/start` authenticates the tablet and checks read permission for the
+requested camera. It takes a nonzero `request_id`, a camera entity ID and a
+`talkback` flag. With talkback enabled only the configured intercom camera may
+be selected, and its existing peer supplies the video track. The start reply
+contains no key or URL. The Noise `video` command carries only `request_id`,
+`host`, `port`, and a fresh 32-byte key encoded as hex. The panel accepts it
+only while it is expecting that request. `njorun/video/stop` closes the
+matching request. Heartbeat timeout is the fallback for a lost stop.
+
+Video UDP datagrams have a 13-byte header in network order: `NJV1`, one-byte
+kind, four-byte counter, two-byte fragment index and two-byte fragment count.
+The authenticated header is followed by the ChaCha20-Poly1305 ciphertext and
+16-byte tag. The nonce is the magic, kind, counter, index and one zero byte.
+Kind 1 is an empty authenticated heartbeat with a strictly increasing counter
+and zero index/count. Kind 2 carries a JPEG fragment. Its counter identifies the
+frame, and all but its last fragment are 1,100 bytes. The receiver keeps only
+the newest frame and rejects invalid, forged, duplicate and obsolete fragments.
+A JPEG is capped at 48 fragments, 640×480, and six frames per second.
 
 **Separation from settings.** The backlight command changes the live display
 state and nothing else. It does not write the `brightness` setting, a profile,

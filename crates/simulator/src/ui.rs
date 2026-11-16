@@ -12,8 +12,8 @@ use njorun_app_core::presentation::{
     self, IconKind, detail_attributes, feedback_value, room_summary, state_value,
 };
 use njorun_app_core::{
-    ActionFeedback, ConnectionStatus, Dashboard, DetailAction, EntityTile, RoomId, TapBehavior,
-    settings::AppliedSettings,
+    ActionFeedback, ConnectionStatus, Dashboard, DetailAction, EntityDomain, EntityTile, RoomId,
+    TapBehavior, settings::AppliedSettings,
 };
 use slint::{
     ComponentHandle, LogicalSize, Model, ModelRc, PhysicalSize, SharedString, Timer, TimerMode,
@@ -190,6 +190,7 @@ pub fn run(
     height: u32,
 ) -> Result<(), slint::PlatformError> {
     let ui = MainWindow::new()?;
+    ui.set_boot_version(env!("CARGO_PKG_VERSION").into());
     let initial_size = if crate::physical_preview_requested() {
         InitialSize::Physical(PhysicalSize::new(width, height))
     } else {
@@ -1087,6 +1088,10 @@ fn detail_item(state: &ViewState, german: bool) -> DetailsItem {
         )),
         camera_image: slint::Image::default(),
         camera_loading: false,
+        intercom_available: tile.domain == EntityDomain::Camera
+            && state.settings.settings.intercom_camera == tile.entity_id,
+        intercom_active: false,
+        intercom_pending: false,
     }
 }
 
@@ -1134,6 +1139,9 @@ fn empty_details_item() -> DetailsItem {
         actions: ModelRc::default(),
         camera_image: slint::Image::default(),
         camera_loading: false,
+        intercom_available: false,
+        intercom_active: false,
+        intercom_pending: false,
     }
 }
 

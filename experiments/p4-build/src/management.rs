@@ -14,7 +14,8 @@ use njorun_app_core::install::{
     InstallGate, Outcome, ProgressPacer, Stage,
 };
 use njorun_app_core::live::{
-    result_message, Backlight, Command, CommandGate, Reason, ResetReason, Telemetry, TelemetryPacer,
+    result_message, AudioTelemetry, Backlight, Command, CommandGate, Reason, ResetReason,
+    Telemetry, TelemetryPacer,
 };
 use njorun_app_core::network_message::{accept_network, result_message as network_result};
 use njorun_app_core::ota::{self, BootValidator, PendingInstall, Step};
@@ -87,12 +88,22 @@ impl Live {
 
     fn telemetry(&self) -> Telemetry {
         Telemetry {
-            firmware_version: concat!(env!("CARGO_PKG_VERSION"), "-d1001").to_owned(),
+            firmware_version: option_env!("NJORUN_VERSION")
+                .unwrap_or(concat!(env!("CARGO_PKG_VERSION"), "-d1001"))
+                .to_owned(),
             uptime_s: u32::try_from(board::uptime_ms() / 1000).unwrap_or(u32::MAX),
             rssi_dbm: board::wifi_rssi(),
             free_heap: board::free_heap(),
             reset_reason: self.reset_reason,
             backlight: self.backlight,
+            audio: board::audio_status().map(|status| AudioTelemetry {
+                input_enabled: status.input_enabled,
+                output_enabled: status.output_enabled,
+                output_muted: status.output_muted,
+                output_volume: status.output_volume,
+                input_gain_db: status.input_gain_db,
+                activity: status.activity,
+            }),
         }
     }
 }
@@ -109,6 +120,17 @@ pub(crate) fn capabilities() -> Value {
         // The interfaces the network messages can set (plan 006). The D1001 has Wi-Fi only.
         "network": network_apply::interfaces(),
     });
+    if board::audio_status().is_some() {
+        capabilities["audio"] = json!({
+            "input_channels": 2,
+            "output_channels": 1,
+            "duplex": true,
+            "sample_rates": [16000],
+            "formats": ["pcm_s16le"],
+            "signals": ["doorbell", "emergency"],
+        });
+        capabilities["live"] = json!(["wake", "backlight", "telemetry", "audio"]);
+    }
     // Reported only when the flashed partition table has two OTA slots (read at runtime) and the
     // built-in release keys are usable; other layouts update through the installer page.
     if let Some(device) = crate::ota::Device::probe() {
@@ -347,13 +369,22 @@ impl Link {
         ha_public: &[u8; 32],
     ) -> Result<(Session, Vec<&'static str>, bool, bool, bool), CallError> {
         let local = |error: njorun_management::Error| CallError::Transport(error.to_string());
+        let mut reported = capabilities();
+        // Old integrations reject unknown live parts rather than ignoring them.
+        if call(next_id, json!({"type": "njorun/video/support"}))
+            .is_ok_and(|(_, result)| result["supported"] == true)
+        {
+            if let Some(parts) = reported["live"].as_array_mut() {
+                parts.push(json!("video"));
+            }
+        }
         let (_, start) = call(next_id, session_start_request(binding_id))?;
         let (handshake, request) =
             Handshake::begin(&start, binding_id, self.identity.private_key(), ha_public)
                 .map_err(local)?;
         let (_, response) = call(next_id, request)?;
         let (mut session, subscribe) = handshake
-            .finish(&response, Some(&capabilities()))
+            .finish(&response, Some(&reported))
             .map_err(local)?;
         let (subscription_id, result) = call(next_id, subscribe)?;
         session.attach(subscription_id);
@@ -366,6 +397,10 @@ impl Link {
         // And without O4: the tablet then sends no `rejected`.
         let refusals = refusals_offered(&result).map_err(local)?;
         Ok((session, offered, ota, network, refusals))
+    }
+
+    pub(crate) fn video_offered(&self) -> bool {
+        matches!(&self.state, State::Active(_, live) if live.offered.contains(&"video"))
     }
 
     fn retry_later(&mut self, after: Duration) {

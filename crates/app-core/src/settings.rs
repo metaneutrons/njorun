@@ -34,6 +34,10 @@ const fn default_camera_motion_sensitivity() -> u8 {
     DEFAULT_CAMERA_MOTION_SENSITIVITY
 }
 
+fn default_intercom_camera() -> String {
+    String::new()
+}
+
 fn default_color_scheme() -> String {
     "njorun".into()
 }
@@ -79,6 +83,8 @@ pub struct Settings {
     pub camera_motion_enabled: bool,
     /// Camera motion sensitivity from 1 (least sensitive) through 100 (most sensitive).
     pub camera_motion_sensitivity: u8,
+    /// Explicit HA camera entity used for door intercom; empty disables talkback.
+    pub intercom_camera: String,
     pub entity_names: BTreeMap<String, String>,
     pub room_names: BTreeMap<String, String>,
     pub room_icons: BTreeMap<String, String>,
@@ -139,6 +145,8 @@ struct SettingsWire {
     camera_motion_enabled: bool,
     #[serde(default = "default_camera_motion_sensitivity")]
     camera_motion_sensitivity: u8,
+    #[serde(default = "default_intercom_camera")]
+    intercom_camera: String,
     #[serde(default)]
     entity_names: BTreeMap<String, String>,
     #[serde(default)]
@@ -197,6 +205,7 @@ impl<'de> Deserialize<'de> for Settings {
             reduced_motion: wire.reduced_motion,
             camera_motion_enabled: wire.camera_motion_enabled,
             camera_motion_sensitivity: wire.camera_motion_sensitivity,
+            intercom_camera: wire.intercom_camera,
             entity_names: wire.entity_names,
             room_names: wire.room_names,
             room_icons: wire.room_icons,
@@ -231,6 +240,7 @@ impl Default for Settings {
             reduced_motion: false,
             camera_motion_enabled: true,
             camera_motion_sensitivity: DEFAULT_CAMERA_MOTION_SENSITIVITY,
+            intercom_camera: default_intercom_camera(),
             entity_names: BTreeMap::new(),
             room_names: BTreeMap::new(),
             room_icons: BTreeMap::new(),
@@ -379,6 +389,8 @@ impl Settings {
             && (1..=100).contains(&self.brightness)
             && self.idle_brightness <= 100
             && (1..=100).contains(&self.camera_motion_sensitivity)
+            && (self.intercom_camera.is_empty()
+                || (self.intercom_camera.starts_with("camera.") && valid_id(&self.intercom_camera)))
             && (MIN_UI_SCALE..=MAX_UI_SCALE).contains(&self.ui_scale)
             && (10..=86400).contains(&self.idle_timeout)
             && ["automatic", "light", "dark"].contains(&self.theme.as_str())

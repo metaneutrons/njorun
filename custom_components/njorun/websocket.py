@@ -21,11 +21,17 @@ from .const import (
     WS_ENROLL,
     WS_INSTALL,
     WS_INSTALL_STATUS,
+    WS_INTERCOM_START,
+    WS_INTERCOM_STATUS,
+    WS_INTERCOM_STOP,
     WS_LIST,
     WS_SESSION_FRAME,
     WS_SESSION_HANDSHAKE,
     WS_SESSION_START,
     WS_SESSION_SUBSCRIBE,
+    WS_VIDEO_START,
+    WS_VIDEO_STOP,
+    WS_VIDEO_SUPPORT,
 )
 from .runtime import NjorunRuntime, RuntimeError
 
@@ -43,6 +49,12 @@ def async_register_commands(hass: HomeAssistant) -> None:
         websocket_session_frame,
         websocket_install,
         websocket_install_status,
+        websocket_intercom_start,
+        websocket_intercom_stop,
+        websocket_intercom_status,
+        websocket_video_support,
+        websocket_video_start,
+        websocket_video_stop,
     ):
         websocket_api.async_register_command(hass, handler)
 
@@ -321,6 +333,181 @@ def websocket_install_status(
         connection.send_error(msg["id"], websocket_api.ERR_HOME_ASSISTANT_ERROR, str(err))
         return
     connection.send_result(msg["id"], {"install": status})
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): WS_INTERCOM_START,
+        probatio.Required("tablet_id"): str,
+    }
+)
+@websocket_api.async_response
+async def websocket_intercom_start(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Start the explicitly configured camera talkback for this tablet."""
+    try:
+        runtime = _runtime(hass)
+        _require_tablet_access(runtime, connection, msg["tablet_id"])
+        if runtime.intercom is None:
+            raise RuntimeError("Door intercom is unavailable")
+        result = runtime.intercom.request_start(msg["tablet_id"])
+    except (RuntimeError, ValueError) as err:
+        connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, str(err))
+        return
+    except Exception as err:
+        connection.send_error(
+            msg["id"], websocket_api.ERR_HOME_ASSISTANT_ERROR, str(err)
+        )
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): WS_INTERCOM_STOP,
+        probatio.Required("tablet_id"): str,
+    }
+)
+@websocket_api.async_response
+async def websocket_intercom_stop(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Stop this tablet's talkback session without affecting another tablet."""
+    try:
+        runtime = _runtime(hass)
+        _require_tablet_access(runtime, connection, msg["tablet_id"])
+        if runtime.intercom is not None:
+            result = runtime.intercom.request_stop(msg["tablet_id"])
+        else:
+            result = {"state": "idle", "camera_entity_id": "", "error": ""}
+    except (RuntimeError, ValueError) as err:
+        connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, str(err))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): WS_INTERCOM_STATUS,
+        probatio.Required("tablet_id"): str,
+    }
+)
+def websocket_intercom_status(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Return bounded call state; media and signaling remain private."""
+    try:
+        runtime = _runtime(hass)
+        _require_tablet_access(runtime, connection, msg["tablet_id"])
+        result = (
+            runtime.intercom.status(msg["tablet_id"])
+            if runtime.intercom is not None
+            else {"state": "idle", "camera_entity_id": "", "error": ""}
+        )
+    except (RuntimeError, ValueError) as err:
+        connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, str(err))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({probatio.Required("type"): WS_VIDEO_SUPPORT})
+def websocket_video_support(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Let new firmware negotiate video without advertising it to older integrations."""
+    try:
+        supported = _runtime(hass).video is not None
+    except RuntimeError:
+        supported = False
+    connection.send_result(msg["id"], {"supported": supported})
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): WS_VIDEO_START,
+        probatio.Required("tablet_id"): str,
+        probatio.Required("request_id"): int,
+        probatio.Required("camera"): str,
+        probatio.Required("talkback"): bool,
+    }
+)
+def websocket_video_start(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Authorize one camera and queue the encrypted preview without blocking the socket."""
+    from homeassistant.auth.permissions.const import POLICY_READ  # noqa: PLC0415
+    from homeassistant.components.camera.helper import get_camera_from_entity_id  # noqa: PLC0415
+
+    try:
+        runtime = _runtime(hass)
+        tablet, entity_id = msg["tablet_id"], msg["camera"]
+        _require_tablet_access(runtime, connection, tablet)
+        if not entity_id.startswith("camera.") or not connection.user.permissions.check_entity(
+            entity_id, POLICY_READ
+        ):
+            raise RuntimeError("Camera access denied")
+        request_id = msg["request_id"]
+        if type(request_id) is not int or not 1 <= request_id <= 0xFFFFFFFF:
+            raise RuntimeError("Invalid preview request")
+        if msg["talkback"] and runtime.configuration.snapshot(tablet).settings[
+            "intercom_camera"
+        ] != entity_id:
+            raise RuntimeError("This is not the tablet's intercom camera")
+        camera = get_camera_from_entity_id(hass, entity_id)
+        if runtime.video is None:
+            raise RuntimeError("Camera video is unavailable")
+        runtime.video.start(tablet, request_id, camera, msg["talkback"])
+    except Exception:
+        # Provider exceptions may include the camera's access credentials.
+        connection.send_error(
+            msg["id"], websocket_api.ERR_HOME_ASSISTANT_ERROR, "Could not start camera preview"
+        )
+        return
+    connection.send_result(msg["id"], {"accepted": True})
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): WS_VIDEO_STOP,
+        probatio.Required("tablet_id"): str,
+        probatio.Required("request_id"): int,
+    }
+)
+def websocket_video_stop(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Release this tablet's exact preview; a stale stop cannot close a newer view."""
+    try:
+        runtime = _runtime(hass)
+        _require_tablet_access(runtime, connection, msg["tablet_id"])
+        if runtime.video is not None:
+            runtime.video.stop(msg["tablet_id"], msg["request_id"])
+    except RuntimeError:
+        connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, "Tablet access denied")
+        return
+    connection.send_result(msg["id"], {})
+
+
+def _require_tablet_access(
+    runtime: NjorunRuntime,
+    connection: websocket_api.ActiveConnection,
+    tablet_id: str,
+) -> None:
+    """Allow the tablet's own HA user and administrators, never another normal user."""
+    user = getattr(connection, "user", None)
+    if user is None:
+        raise RuntimeError("Authenticated Home Assistant session required")
+    if getattr(user, "is_admin", False):
+        return
+    allowed = any(
+        binding.get("tablet_id") == tablet_id
+        and binding.get("user_id") == getattr(user, "id", None)
+        and binding.get("status") == "active"
+        for binding in runtime.bindings.values()
+    )
+    if not allowed:
+        raise RuntimeError("This Home Assistant user does not own the tablet")
 
 
 def _runtime(hass: HomeAssistant) -> NjorunRuntime:

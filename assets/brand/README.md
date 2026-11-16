@@ -1,7 +1,8 @@
 # Njörun identity
 
-The northern-window mark combines an angular N and aurora colors. The wordmark is original geometric lettering, including the ö; no font
-files or third-party illustration are embedded. Original artwork is licensed
+The northern-window mark combines an angular N and aurora colors. The wordmark is original
+geometric lettering, including the ö. Its glyph positions use optical spacing rather than a
+uniform origin grid; no font files or third-party illustration are embedded. Original artwork is licensed
 GPL-3.0-or-later with the project.
 
 - `mark.svg`: transparent square icon, viewBox 320 × 320.

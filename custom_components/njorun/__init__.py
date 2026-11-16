@@ -27,18 +27,23 @@ from .firmware import AiohttpFetcher, FirmwareCache, ReleaseCatalog
 from .firmware_manifest import load_trusted_keys
 from .firmware_serve import GrantRegistry
 from .announce_view import NjorunAnnounceView
+from .camera_video import CameraVideoManager
 from .firmware_view import NjorunFirmwareView
+from .intercom import IntercomManager
 from .runtime import NjorunRuntime, RuntimeError
 from .updates import REFRESH_INTERVAL, FirmwareManager
 from .websocket import async_register_commands
 
 PLATFORMS = (
+    Platform.ASSIST_SATELLITE,
     Platform.SELECT,
     Platform.SWITCH,
     Platform.NUMBER,
     Platform.BUTTON,
     Platform.LIGHT,
     Platform.SENSOR,
+    Platform.SIREN,
+    Platform.MEDIA_PLAYER,
     Platform.UPDATE,
 )
 POLICY_INTERVAL = timedelta(minutes=5)
@@ -57,6 +62,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Load durable settings and native entity platforms."""
     domain_data = hass.data.setdefault(DOMAIN, {"entries": {}})
     runtime = await NjorunRuntime.async_load(hass, entry)
+    runtime.intercom = IntercomManager(runtime)
+    runtime.video = CameraVideoManager(runtime)
     domain_data["entries"][entry.entry_id] = runtime
     entry.async_on_unload(runtime.async_unload)
     entry.async_on_unload(_offer_waiting_tablets(hass, runtime))

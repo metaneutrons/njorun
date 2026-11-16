@@ -27,6 +27,12 @@ extern "C" {
 #define NJORUN_D1001_MAX_HA_INSTANCES 8U
 #define NJORUN_D1001_HA_NAME_CAPACITY 129U
 #define NJORUN_D1001_HA_ENDPOINT_CAPACITY 512U
+#define NJORUN_D1001_AUDIO_IDLE 0U
+#define NJORUN_D1001_AUDIO_MEDIA 1U
+#define NJORUN_D1001_AUDIO_ASSIST 2U
+#define NJORUN_D1001_AUDIO_DOORBELL 3U
+#define NJORUN_D1001_AUDIO_INTERCOM 4U
+#define NJORUN_D1001_AUDIO_EMERGENCY 5U
 
 typedef struct {
     char ssid[NJORUN_D1001_WIFI_SSID_CAPACITY];
@@ -72,6 +78,20 @@ typedef struct {
     char endpoint[NJORUN_D1001_HA_ENDPOINT_CAPACITY];
 } njorun_d1001_ha_instance_t;
 
+/** Authoritative state of the D1001 audio codecs and their hardware gates. */
+typedef struct {
+    bool initialized;
+    bool input_enabled;
+    bool output_enabled;
+    bool output_muted;
+    uint8_t output_volume;
+    int8_t input_gain_db;
+    uint8_t activity;
+    uint32_t sample_rate;
+    uint8_t channels;
+    uint8_t bits_per_sample;
+} njorun_d1001_audio_status_t;
+
 /**
  * Initialize the minimum D1001 power rails and native portrait DSI display.
  *
@@ -92,6 +112,55 @@ esp_err_t njorun_d1001_touch_init(void);
 
 /** Poll the primary touch point. A released screen returns pressed=false. */
 esp_err_t njorun_d1001_touch_read(njorun_d1001_touch_point_t *point);
+
+/**
+ * Initialize the ES7210 dual-microphone and ES8311/NS4150B speaker paths.
+ *
+ * The display must have initialized the shared I2C bus first. Audio uses signed
+ * little-endian 16-bit stereo PCM at 16 kHz. The amplifier remains disabled until
+ * output is explicitly enabled.
+ */
+esp_err_t njorun_d1001_audio_init(void);
+
+/** Enable/disable microphone capture at the codec and I2S channel boundary. */
+esp_err_t njorun_d1001_audio_input_enable(bool enabled);
+
+/** Enable/disable the speaker codec path and the PCA9535-controlled amplifier. */
+esp_err_t njorun_d1001_audio_output_enable(bool enabled);
+
+/** Discard queued samples and restart output DMA with silence. */
+esp_err_t njorun_d1001_audio_output_flush(void);
+
+/** Set speaker volume from 0 through 100. */
+esp_err_t njorun_d1001_audio_output_volume(uint8_t percent);
+
+/** Mute/unmute the speaker codec without changing its remembered volume. */
+esp_err_t njorun_d1001_audio_output_mute(bool muted);
+
+/** Set ES7210 input gain from 0 through 37 dB. */
+esp_err_t njorun_d1001_audio_input_gain(int8_t gain_db);
+
+/** Bounded microphone read; returns the number of bytes captured before the timeout. */
+esp_err_t njorun_d1001_audio_read(
+    void *samples,
+    size_t capacity,
+    size_t *bytes_read,
+    uint32_t timeout_ms
+);
+
+/** Bounded speaker write; input is writable signed 16-bit stereo PCM. */
+esp_err_t njorun_d1001_audio_write(
+    void *samples,
+    size_t length,
+    size_t *bytes_written,
+    uint32_t timeout_ms
+);
+
+/** Copy the current codec and hardware-gate state. */
+esp_err_t njorun_d1001_audio_status(njorun_d1001_audio_status_t *status);
+
+/** Publish the audio engine's current focus owner for telemetry. */
+esp_err_t njorun_d1001_audio_activity(uint8_t activity);
 
 /**
  * Power the D1001 camera, capture one down-sampled RAW8 brightness statistic and power it off.

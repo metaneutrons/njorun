@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::marker::PhantomData;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use njorun_app_core::presentation::parse_utc_offset;
@@ -33,6 +33,7 @@ const EVENT_BUFFER_BYTES: usize = 100 * 1024;
 const SMALL_BUFFER_BYTES: usize = 8 * 1024;
 const REQUEST_TIMEOUT_MS: u32 = 30_000;
 const SERVICE_TIMEOUT_MS: u32 = 15_000;
+const INTERCOM_TIMEOUT_MS: u32 = 60_000;
 const SERVICE_REPLY_TIMEOUT: Duration = Duration::from_secs(20);
 const RESPONSE_REPLY_TIMEOUT: Duration = Duration::from_secs(120);
 const HEALTH_LOG_EVERY: Duration = Duration::from_secs(30);
@@ -75,6 +76,20 @@ pub(crate) struct CameraFrame {
     pub rgb: Vec<u8>,
 }
 
+pub(crate) struct VideoFrame {
+    pub request_id: u32,
+    pub picture: CameraFrame,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum IntercomState {
+    Idle,
+    Starting,
+    Active,
+    Stopping,
+    Error(String),
+}
+
 pub(crate) enum Event {
     Snapshot(Box<Snapshot>),
     State(HaEntityState),
@@ -86,6 +101,9 @@ pub(crate) enum Event {
         entity_id: String,
         result: Result<CameraFrame, String>,
     },
+    Intercom(Result<IntercomState, String>),
+    VideoSupport(bool),
+    VideoFailed(u32),
     Offline(ConnectionProblem),
     Rejected,
     /// Home Assistant's current UTC offset in seconds, for the local wall clock.
@@ -107,11 +125,24 @@ pub(crate) enum Command {
     /// The UI shows the settings of this revision: acknowledge them to Home Assistant.
     SettingsApplied(u64),
     /// The outcome of a live command.
-    LiveDone { command_id: String, ok: bool },
+    LiveDone {
+        command_id: String,
+        ok: bool,
+    },
     /// What the display shows now, for the telemetry.
     Backlight(njorun_app_core::live::Backlight),
     /// Fetch one picture from a camera entity.
-    FetchCamera { entity_id: String },
+    FetchCamera {
+        entity_id: String,
+    },
+    /// Start or stop the profile's explicitly configured door intercom camera.
+    Intercom(Option<bool>),
+    StartVideo {
+        request_id: u32,
+        camera: String,
+        talkback: bool,
+    },
+    StopVideo(u32),
     CallService {
         entity_id: String,
         call: ServiceCall,
@@ -130,11 +161,12 @@ pub(crate) fn spawn(
     access_token: Option<String>,
     commands: Receiver<Command>,
     events: Sender<Event>,
+    frames: SyncSender<VideoFrame>,
 ) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("ha-session".to_owned())
         .stack_size(24 * 1024)
-        .spawn(move || run(&session, access_token, &commands, &events))
+        .spawn(move || run(&session, access_token, &commands, &events, &frames))
         .map(|_| ())
 }
 
@@ -143,11 +175,12 @@ fn run(
     mut access_token: Option<String>,
     commands: &Receiver<Command>,
     events: &Sender<Event>,
+    frames: &SyncSender<VideoFrame>,
 ) {
     let mut backoff = Duration::from_secs(3);
     let mut starved = 0_u32;
     loop {
-        match connect_and_serve(session, access_token.take(), commands, events) {
+        match connect_and_serve(session, access_token.take(), commands, events, frames) {
             Outcome::Rejected => {
                 let _ = events.send(Event::Rejected);
                 return;
@@ -207,6 +240,12 @@ fn fail_commands_for(wait: Duration, commands: &Receiver<Command>, events: &Send
                     result: Err("Home Assistant is offline".to_owned()),
                 });
             }
+            Ok(Command::Intercom(_)) => {
+                let _ = events.send(Event::Intercom(Err("Home Assistant is offline".to_owned())));
+            }
+            Ok(Command::StartVideo { request_id, .. }) => {
+                let _ = events.send(Event::VideoFailed(request_id));
+            }
             // Nothing to acknowledge to while offline; HA sends the settings again on reconnect.
             // Live results and the backlight state belong to a session that no longer exists,
             // and commands are never replayed (decision D6).
@@ -216,6 +255,7 @@ fn fail_commands_for(wait: Duration, commands: &Receiver<Command>, events: &Send
                 | Command::LiveDone { .. }
                 | Command::Backlight(_),
             ) => {}
+            Ok(Command::StopVideo(_)) => {}
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -227,6 +267,7 @@ fn connect_and_serve(
     access_token: Option<String>,
     commands: &Receiver<Command>,
     events: &Sender<Event>,
+    frames: &SyncSender<VideoFrame>,
 ) -> Outcome {
     let access_token = match access_token {
         Some(token) => token,
@@ -287,6 +328,8 @@ fn connect_and_serve(
     let mut backlog = true;
     let mut pending: HashMap<u64, (String, bool, Instant)> = HashMap::new();
     let mut health = Health::new();
+    let mut preview = None;
+    let mut video = None;
     loop {
         match commands.try_recv() {
             Ok(Command::SettingsApplied(revision)) => {
@@ -322,6 +365,42 @@ fn connect_and_serve(
                 }
                 continue;
             }
+            Ok(Command::Intercom(action)) => {
+                let result = send_intercom(&mut next_id, action);
+                if events.send(Event::Intercom(result)).is_err() {
+                    return Outcome::Stopped;
+                }
+                continue;
+            }
+            Ok(Command::StartVideo {
+                request_id,
+                camera,
+                talkback,
+            }) => {
+                video = None;
+                preview = None;
+                if !link.as_ref().is_some_and(management::Link::video_offered)
+                    || !is_camera_id(&camera)
+                {
+                    let _ = events.send(Event::VideoFailed(request_id));
+                } else if let Err(error) =
+                    request_video(&mut next_id, request_id, Some((&camera, talkback)))
+                {
+                    log::warn!(target: "video", "camera preview request failed: {error}");
+                    let _ = events.send(Event::VideoFailed(request_id));
+                } else {
+                    preview = Some(request_id);
+                }
+                continue;
+            }
+            Ok(Command::StopVideo(request_id)) => {
+                if preview == Some(request_id) {
+                    video = None;
+                    preview = None;
+                    let _ = request_video(&mut next_id, request_id, None);
+                }
+                continue;
+            }
             Ok(Command::CallService { entity_id, call }) => {
                 match send_service(&mut next_id, &entity_id, &call) {
                     Ok(id) => {
@@ -349,6 +428,14 @@ fn connect_and_serve(
             link.health(&mut next_id);
             link.report(&mut next_id);
             if let Some(status) = link.changed_status() {
+                let supported = link.video_offered();
+                if !supported {
+                    video = None;
+                    if let Some(request_id) = preview.take() {
+                        let _ = events.send(Event::VideoFailed(request_id));
+                    }
+                }
+                let _ = events.send(Event::VideoSupport(supported));
                 if events.send(Event::Management(status)).is_err() {
                     return Outcome::Stopped;
                 }
@@ -363,7 +450,24 @@ fn connect_and_serve(
             return Outcome::Resync;
         }
         health.tick(pending.len());
-        match board::ha_poll_event(&mut event_buffer, if backlog { 0 } else { 200 }) {
+        if let (Some(request_id), Some(client)) = (preview, video.as_mut()) {
+            if let Some(jpeg) = crate::video::Client::tick(client) {
+                if let Ok(picture) = decode_video_jpeg(&jpeg) {
+                    let _ = frames.try_send(VideoFrame {
+                        request_id,
+                        picture,
+                    });
+                }
+            }
+        }
+        let wait = if backlog {
+            0
+        } else if video.is_some() {
+            6
+        } else {
+            200
+        };
+        match board::ha_poll_event(&mut event_buffer, wait) {
             Ok(Some(length)) => {
                 health.received += 1;
                 let id = event_id(&event_buffer[..length]);
@@ -378,6 +482,27 @@ fn connect_and_serve(
                             continue;
                         }
                         Handled::Live(command) => {
+                            if let njorun_app_core::live::Action::Video(start) = command.action {
+                                let requested =
+                                    preview == Some(start.request_id) && video.is_none();
+                                if requested {
+                                    match crate::video::Client::open(start) {
+                                        Ok(client) => video = Some(client),
+                                        Err(error) => {
+                                            log::warn!(target: "video", "camera receiver failed to open: {error}");
+                                            if let Some(request_id) = preview.take() {
+                                                let _ = events.send(Event::VideoFailed(request_id));
+                                            }
+                                        }
+                                    }
+                                }
+                                link.command_done(
+                                    &mut next_id,
+                                    &command.command_id,
+                                    requested && video.is_some(),
+                                );
+                                continue;
+                            }
                             if events.send(Event::Live(command)).is_err() {
                                 return Outcome::Stopped;
                             }
@@ -708,6 +833,82 @@ fn ensure_success(reply: &[u8]) -> Result<(), String> {
         Ok(SuccessReply { success: true }) => Ok(()),
         Ok(SuccessReply { success: false }) => Err(error_message(reply)),
         Err(error) => Err(format!("invalid Home Assistant reply: {error}")),
+    }
+}
+
+fn send_intercom(next_id: &mut u64, action: Option<bool>) -> Result<IntercomState, String> {
+    #[derive(Deserialize)]
+    struct Reply {
+        success: bool,
+        #[serde(default)]
+        result: Option<ResultValue>,
+    }
+
+    #[derive(Deserialize)]
+    struct ResultValue {
+        state: String,
+        #[serde(default)]
+        error: String,
+    }
+
+    let tablet_id = crate::store::identity()
+        .ok_or_else(|| "Tablet identity is unavailable".to_owned())?
+        .tablet_id()
+        .to_owned();
+    let id = bump(next_id);
+    let kind = match action {
+        Some(true) => "njorun/intercom/start",
+        Some(false) => "njorun/intercom/stop",
+        None => "njorun/intercom/status",
+    };
+    let message = json!({"id": id, "type": kind, "tablet_id": tablet_id}).to_string();
+    let mut buffer = vec![0_u8; SMALL_BUFFER_BYTES];
+    let reply = request(&message, &mut buffer, INTERCOM_TIMEOUT_MS)?;
+    let parsed: Reply = serde_json::from_slice(reply)
+        .map_err(|error| format!("invalid intercom reply: {error}"))?;
+    if !parsed.success {
+        return Err(error_message(reply));
+    }
+    parsed
+        .result
+        .and_then(|result| match result.state.as_str() {
+            "idle" => Some(IntercomState::Idle),
+            "starting" => Some(IntercomState::Starting),
+            "active" => Some(IntercomState::Active),
+            "stopping" => Some(IntercomState::Stopping),
+            "error" => Some(IntercomState::Error(result.error)),
+            _ => None,
+        })
+        .ok_or_else(|| "Home Assistant omitted the intercom result".to_owned())
+}
+
+fn request_video(
+    next_id: &mut u64,
+    request_id: u32,
+    start: Option<(&str, bool)>,
+) -> Result<(), String> {
+    let identity =
+        crate::store::identity().ok_or_else(|| "Tablet identity is unavailable".to_owned())?;
+    let id = bump(next_id);
+    let message = if let Some((camera, talkback)) = start {
+        json!({
+            "id": id, "type": "njorun/video/start", "tablet_id": identity.tablet_id(),
+            "request_id": request_id, "camera": camera, "talkback": talkback,
+        })
+    } else {
+        json!({
+            "id": id, "type": "njorun/video/stop", "tablet_id": identity.tablet_id(),
+            "request_id": request_id,
+        })
+    };
+    let mut buffer = vec![0_u8; SMALL_BUFFER_BYTES];
+    let reply = request(&message.to_string(), &mut buffer, 1_500)?;
+    let parsed: Value =
+        serde_json::from_slice(reply).map_err(|_| "Invalid video reply".to_owned())?;
+    if parsed["success"] == true {
+        Ok(())
+    } else {
+        Err("The camera preview was rejected".to_owned())
     }
 }
 
@@ -1202,6 +1403,20 @@ fn decode_jpeg(bytes: &[u8]) -> Result<CameraFrame, String> {
         height: u32::try_from(height).map_err(|_| "picture too tall".to_owned())?,
         rgb,
     })
+}
+
+fn decode_video_jpeg(bytes: &[u8]) -> Result<CameraFrame, String> {
+    let mut decoder = jpeg_decoder::Decoder::new(bytes);
+    decoder
+        .read_info()
+        .map_err(|_| "Invalid video frame".to_owned())?;
+    if !decoder
+        .info()
+        .is_some_and(|info| info.width <= 640 && info.height <= 480)
+    {
+        return Err("Video frame exceeds preview bounds".to_owned());
+    }
+    decode_jpeg(bytes)
 }
 
 /// Sends a service call without waiting; the reply is matched by id in the event loop.

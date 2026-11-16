@@ -851,6 +851,11 @@ def _settings_schema(
             fields[marker] = TextSelector(
                 TextSelectorConfig(type=TextSelectorType.TEXT)
             )
+        elif key == "intercom_camera":
+            # Optional by design: no implicit camera may gain microphone access.
+            fields.pop(marker, None)
+            marker = probatio.Optional(key, default=current.get(key, ""))
+            fields[marker] = EntitySelector(EntitySelectorConfig(domain="camera"))
         elif type(DEFAULTS.get(key)) is bool:
             fields[marker] = BooleanSelector()
     for key in ("favorites", "room_order", "entity_order", "excluded_entities"):

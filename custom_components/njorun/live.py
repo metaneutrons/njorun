@@ -45,6 +45,98 @@ def valid_backlight(value: Any, *, partial: bool = False) -> bool:
     return True
 
 
+def valid_audio_telemetry(value: Any) -> bool:
+    """Authoritative codec state reported only by audio-capable firmware."""
+    if not isinstance(value, dict) or set(value) != {
+        "input_enabled",
+        "output_enabled",
+        "output_muted",
+        "output_volume",
+        "input_gain_db",
+        "activity",
+    }:
+        return False
+    if any(
+        type(value[key]) is not bool
+        for key in ("input_enabled", "output_enabled", "output_muted")
+    ):
+        return False
+    return (
+        _is_int(value["output_volume"])
+        and 0 <= value["output_volume"] <= 100
+        and _is_int(value["input_gain_db"])
+        and 0 <= value["input_gain_db"] <= 37
+        and value["activity"] in {
+            "idle",
+            "media",
+            "assist",
+            "doorbell",
+            "intercom",
+            "emergency",
+        }
+    )
+
+
+def valid_audio_command(value: Any) -> bool:
+    """Strict control shape; URLs and raw samples never use management commands."""
+    if not isinstance(value, dict) or not isinstance(value.get("operation"), str):
+        return False
+    operation = value["operation"]
+    fields = {
+        "set_output": ("enabled",),
+        "set_volume": ("percent",),
+        "set_muted": ("muted",),
+        "set_input": ("enabled",),
+        "set_input_gain": ("gain_db",),
+        "doorbell": ("volume",),
+        "emergency_start": ("volume",),
+        "stop": (),
+        "emergency_stop": (),
+        "stream_start": ("host", "port", "key", "mode"),
+        "stream_stop": (),
+    }
+    if operation not in fields or set(value) != {"operation", *fields[operation]}:
+        return False
+    if operation in {"set_output", "set_muted", "set_input"}:
+        return type(value[fields[operation][0]]) is bool
+    if operation == "set_volume":
+        return _is_int(value["percent"]) and 0 <= value["percent"] <= 100
+    if operation == "set_input_gain":
+        return _is_int(value["gain_db"]) and 0 <= value["gain_db"] <= 37
+    if operation in {"doorbell", "emergency_start"}:
+        return _is_int(value["volume"]) and 1 <= value["volume"] <= 100
+    if operation == "stream_start":
+        host = value["host"]
+        key = value["key"]
+        return (
+            isinstance(host, str)
+            and 0 < len(host) <= 253
+            and all(character.isascii() and (character.isalnum() or character in ".-:[]") for character in host)
+            and _is_int(value["port"])
+            and 1 <= value["port"] <= 65535
+            and isinstance(key, str)
+            and len(key) == 64
+            and all(character in "0123456789abcdefABCDEF" for character in key)
+            and value["mode"] in {"media", "announcement", "assist", "intercom"}
+        )
+    return True
+
+
+def valid_video_command(value: Any) -> bool:
+    """Only request-bound, ephemeral preview endpoints may reach the tablet."""
+    if not isinstance(value, dict) or set(value) != {"request_id", "host", "port", "key"}:
+        return False
+    host, key = value["host"], value["key"]
+    return (
+        _is_int(value["request_id"]) and 1 <= value["request_id"] <= _U32
+        and _is_int(value["port"]) and 1 <= value["port"] <= 65535
+        and isinstance(host, str) and 0 < len(host) <= 253
+        and all(c.isascii() and (c.isalnum() or c in ".-:[]") for c in host)
+        and isinstance(key, str) and len(key) == 64
+        and all(c in "0123456789abcdefABCDEF" for c in key)
+    )
+
+
 def parse_command_result(payload: Any) -> tuple[str, str | None] | None:
     """Return (command_id, reason) for a valid result, reason None for success."""
     if not isinstance(payload, dict) or set(payload) != {"type", "command_id", "ok", "reason"}:
@@ -72,7 +164,9 @@ def parse_telemetry(payload: Any) -> dict[str, Any] | None:
         "reset_reason",
         "backlight",
     }
-    if not isinstance(payload, dict) or set(payload) != expected or payload["type"] != "telemetry":
+    if not isinstance(payload, dict) or payload.get("type") != "telemetry":
+        return None
+    if set(payload) not in (expected, expected | {"audio"}):
         return None
     version = payload["firmware_version"]
     if (
@@ -87,8 +181,14 @@ def parse_telemetry(payload: Any) -> dict[str, Any] | None:
     rssi = payload["rssi_dbm"]
     if rssi is not None and not (_is_int(rssi) and -127 <= rssi <= 0):
         return None
-    if payload["reset_reason"] not in RESET_REASONS or not valid_backlight(payload["backlight"]):
+    if (
+        payload["reset_reason"] not in RESET_REASONS
+        or not valid_backlight(payload["backlight"])
+        or ("audio" in payload and not valid_audio_telemetry(payload["audio"]))
+    ):
         return None
-    result = {key: payload[key] for key in expected - {"type"}}
+    result = {key: payload[key] for key in set(payload) - {"type"}}
     result["backlight"] = dict(payload["backlight"])
+    if "audio" in result:
+        result["audio"] = dict(result["audio"])
     return result
