@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/brand/wordmark-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/brand/wordmark-light.svg">
-  <img src="assets/brand/wordmark-light.svg" alt="Njörun" width="540">
+  <img src="assets/brand/wordmark-light.svg" alt="Njörun" width="480">
 </picture>
 
 **Your home. Within reach.**
@@ -11,6 +11,10 @@
 A native Home Assistant touchscreen companion, built with Rust for ESP32-P4.
 
 [![CI](https://github.com/metaneutrons/njorun/actions/workflows/ci.yml/badge.svg)](https://github.com/metaneutrons/njorun/actions/workflows/ci.yml)
+[![HACS validation](https://github.com/metaneutrons/njorun/actions/workflows/hacs.yml/badge.svg)](https://github.com/metaneutrons/njorun/actions/workflows/hacs.yml)
+[![HACS: Custom](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://www.hacs.xyz/)
+[![Home Assistant 2026.11+](https://img.shields.io/badge/Home%20Assistant-2026.11%2B-41BDF5.svg?logo=home-assistant&logoColor=white)](https://www.home-assistant.io/)
+[![IoT class: local push](https://img.shields.io/badge/IoT%20class-local%20push-brightgreen.svg)](custom_components/njorun/manifest.json)
 [![Rust license: GPL-3.0-or-later](https://img.shields.io/badge/Rust-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![HA integration: Apache-2.0](https://img.shields.io/badge/HA%20integration-Apache--2.0-blue.svg)](LICENSES/Apache-2.0.txt)
 
@@ -28,6 +32,33 @@ Seeed reTerminal D1001 is the first hardware target; the Guition
 JC1060P470C-I-W-Y is a later port. Planned capabilities include a native
 touchscreen interface, a dedicated Home Assistant integration, and signed
 firmware updates with automatic rollback.
+
+## Interface
+
+These frames come from the actual Slint software renderer at the D1001 target
+resolution. They use deterministic English fixture data rather than design
+mock-ups.
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/readme/rooms-light-landscape.png" alt="Rooms overview in the Njörun light theme">
+    </td>
+    <td width="50%">
+      <img src="docs/images/readme/media-player-dark-landscape.png" alt="Full-screen media player in the Njörun dark theme">
+    </td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Room overview · light · landscape</sub></td>
+    <td align="center"><sub>Media player · dark · landscape</sub></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/readme/media-library-light-portrait.png" alt="Media library in the Njörun light theme" width="420">
+  <br>
+  <sub>Media library · light · portrait</sub>
+</p>
 
 ## Home Assistant integration
 
