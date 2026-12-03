@@ -42,8 +42,13 @@ class HacsMetadataTests(unittest.TestCase):
         self.assertEqual(
             manifest["issue_tracker"], "https://github.com/metaneutrons/njorun/issues"
         )
-        self.assertTrue(manifest["single_config_entry"])
         self.assertRegex(manifest["version"], r"^\d+\.\d+\.\d+$")
+
+    def test_integration_manifest_allows_tablet_discovery_with_an_existing_entry(self):
+        manifest = json.loads(
+            (ROOT / "custom_components/njorun/manifest.json").read_text()
+        )
+        self.assertFalse(manifest.get("single_config_entry", False))
 
     def test_required_ci_runs_hacs_and_hassfest_without_ignores(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
