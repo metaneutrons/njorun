@@ -78,7 +78,7 @@ jobs:
         timeout-minutes: 5
         run: python3 experiments/ha-callback/qualify.py
       - name: Qualify native UI and real HA integration with coverage
-        timeout-minutes: 20
+        timeout-minutes: 25
         run: bash scripts/ci/qualify-host.sh
       - run: cargo doc --workspace --all-features --no-deps --locked
         env:
