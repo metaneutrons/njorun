@@ -16,8 +16,10 @@ Capable hardware can play the severity-specific audio configured in HA (see belo
 
 ## Home Assistant actions
 
-The panel and integration must both include notification support. A paired simulator or D1001
-advertises the `notifications` live capability, which creates a notify entity for the panel.
+The panel and integration must both include notification support. D1001 firmware advertises
+the `notifications` live capability, which creates a notify entity for the panel. For a
+development simulator, include `notifications` in the enrollment's `live` capabilities or
+in the simulator credentials' explicitly reported capabilities.
 Use its actual entity ID in Developer Tools → Actions or in an automation. The examples below
 use `notify.living_room_notifications` as a placeholder, not a fixed entity name.
 

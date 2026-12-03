@@ -222,7 +222,6 @@ pub fn run(
     events: &SyncSender<RuntimeEvent>,
 ) -> Result<(), ClientError> {
     let mut credentials: Credentials = storage::read_private(&options.credentials)?;
-    enable_notifications(&mut credentials);
     let mut files = StateFiles::new(&options.state_directory);
     let mut applied: AppliedSettings = if files.settings.exists() {
         storage::read(&files.settings)?
@@ -655,24 +654,6 @@ fn unix_seconds() -> Result<u64, ClientError> {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .map_err(|_| ClientError::Protocol)
-}
-
-// Only this adapter advertises notifications. The firmware's capabilities remain independent.
-fn enable_notifications(credentials: &mut Credentials) {
-    let capabilities = credentials.capabilities.get_or_insert_with(|| {
-        json!({
-            "orientations": ["portrait", "landscape"], "brightness": true,
-            "live": ["wake", "backlight", "telemetry"],
-        })
-    });
-    if let Some(object) = capabilities.as_object_mut() {
-        let live = object.entry("live").or_insert_with(|| json!([]));
-        if let Some(parts) = live.as_array_mut()
-            && !parts.iter().any(|part| part == "notifications")
-        {
-            parts.push(json!("notifications"));
-        }
-    }
 }
 
 fn discard_actions(commands: &Receiver<RuntimeCommand>) -> Result<bool, ClientError> {
