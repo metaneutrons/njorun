@@ -165,12 +165,6 @@ struct RawId {
     id: String,
 }
 
-// Serde generates an empty field enum when deserializing this empty object.
-#[allow(clippy::empty_enums)]
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawEmpty {}
-
 struct Upload {
     id: String,
     expected_bytes: u32,
@@ -271,10 +265,10 @@ impl SoundTransfer {
                 Ok(delete) => self.delete(&delete.id),
                 Err(_) => Err(Reason::Invalid),
             },
-            "sound_status" => match serde_json::from_value::<RawEmpty>(raw.value) {
-                Ok(RawEmpty {}) => Ok(()),
-                Err(_) => Err(Reason::Invalid),
-            },
+            "sound_status" if raw.value.as_object().is_some_and(serde_json::Map::is_empty) => {
+                Ok(())
+            }
+            "sound_status" => Err(Reason::Invalid),
             _ => Err(Reason::Unsupported),
         };
         Some(result_message(&command_id, result))

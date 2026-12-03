@@ -142,6 +142,16 @@ fn upload_commits_a_versioned_catalog_and_read_verifies_blob_bytes() {
         &mut transfer,
         &command("status", "sound_status", json!({})),
     )));
+    for (index, payload) in [json!([]), json!({"unexpected": true})]
+        .into_iter()
+        .enumerate()
+    {
+        let result = send(
+            &mut transfer,
+            &command(&format!("bad-status-{index}"), "sound_status", payload),
+        );
+        assert_eq!(result["reason"], "invalid");
+    }
     assert!(succeeds(&upload(
         &mut transfer,
         "doorbell",
