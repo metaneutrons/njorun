@@ -52,9 +52,9 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup show active-toolchain
       - run: python3 scripts/ci/install-tools.py --manifest scripts/ci/rust-tools.json
-      - name: Install native simulator prerequisites
+      - name: Install simulator and audio test prerequisites
         run: |
-          scripts/ci/apt-install.sh libfontconfig1-dev libxkbcommon-dev libx11-dev
+          scripts/ci/apt-install.sh libfontconfig1-dev libxkbcommon-dev libx11-dev ffmpeg
       - run: python3 scripts/ci/install-tools.py --manifest scripts/ci/python-tools.json
       - name: Install locked Python qualification environment
         run: uv sync --locked
