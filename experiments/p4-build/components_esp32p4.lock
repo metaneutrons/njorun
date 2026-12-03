@@ -77,6 +77,16 @@ dependencies:
     - esp32c61
     - esp32s31
     version: 2.7.0
+  espressif/esp_codec_dev:
+    component_hash: 4779f31a3ba3f9b38aee1afe6ccb9ba8f6108dc3a6e77d39d7d714e9a215371b
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.6.2
   espressif/esp_h264:
     component_hash: 3d60078419ceac61cd87579664ae6a5a9b9a42d6f2edf4e23d753af8d2a67da9
     dependencies:
@@ -322,6 +332,16 @@ dependencies:
     source:
       type: idf
     version: 6.1.0
+  joltwallet/littlefs:
+    component_hash: e1a0f4a6adf821759cb34703a91107bbdce5d7ff6f4728f40ab012bb87842974
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.23.1
   waveshare/esp_lcd_jd9365_8:
     component_hash: f5f3abab1d1bc83b98acb651633a593de8e7a73db27c7088e367686c6bca4b6a
     dependencies:
@@ -344,6 +364,7 @@ dependencies:
     version: 2.0.0
 direct_dependencies:
 - esp_lcd_touch_gsl3670
+- espressif/esp_codec_dev
 - espressif/esp_hosted
 - espressif/esp_io_expander
 - espressif/esp_video
@@ -351,7 +372,8 @@ direct_dependencies:
 - espressif/esp_wifi_remote
 - espressif/mdns
 - idf
+- joltwallet/littlefs
 - waveshare/esp_lcd_jd9365_8
-manifest_hash: ae4a0ec9942d9cda04a8e4f4efc10d883a2e51942bfd5309e809a233907ecb91
+manifest_hash: 3693fb3685183e5fb3b8e988b3df164beb2522b27df76bbf693de1ee609dfb99
 target: esp32p4
 version: 3.0.0

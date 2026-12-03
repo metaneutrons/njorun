@@ -1,5 +1,7 @@
 import { VirtualKeyboard } from "virtual_keyboard.slint";
 import { Palette } from "palette.slint";
+import { NoticeItem, NotificationLayer, NotificationIndicator } from "notifications.slint";
+export { NoticeItem }
 import "../../../assets/fonts/Inter-Regular.ttf";
 import "../../../assets/fonts/Inter-Medium.ttf";
 import "../../../assets/fonts/Inter-SemiBold.ttf";
@@ -45,14 +47,19 @@ global Icons {
             : key == "previous" ? @image-url("../../../assets/icons/skip-previous.svg")
             : key == "power" ? @image-url("../../../assets/icons/power.svg")
             : key == "stop" ? @image-url("../../../assets/icons/media-stop.svg")
+            : key == "open" ? @image-url("../../../assets/icons/arrow-up.svg")
+            : key == "close" ? @image-url("../../../assets/icons/arrow-down.svg")
             : key == "mute" ? @image-url("../../../assets/icons/media-muted.svg")
-            : key == "volume" ? @image-url("../../../assets/icons/speaker.svg")
+            : key == "volume" ? @image-url("../../../assets/icons/media-volume.svg")
+            : key == "source" ? @image-url("../../../assets/icons/media-source.svg")
+            : key == "expand" ? @image-url("../../../assets/icons/media-expand.svg")
             : key == "shuffle" ? @image-url("../../../assets/icons/media-shuffle.svg")
             : key == "repeat" ? @image-url("../../../assets/icons/media-repeat.svg")
             : key == "browse" ? @image-url("../../../assets/icons/media-library.svg")
             : key == "search" ? @image-url("../../../assets/icons/media-search.svg")
             : key == "group" ? @image-url("../../../assets/icons/media-group.svg")
             : key == "queue" ? @image-url("../../../assets/icons/media-queue.svg")
+            : key == "more" ? @image-url("../../../assets/icons/media-more.svg")
             : @image-url("../../../assets/icons/gesture-tap-button.svg");
     }
     pure public function room(key: string) -> image {
@@ -110,8 +117,31 @@ export struct InstanceItem {
     endpoint: string,
 }
 
+export struct ClimateData {
+    current: string,
+    current-known: bool,
+    current-value: float,
+    target: string,
+    target-known: bool,
+    target-value: float,
+    range: bool,
+    low-value: float,
+    high-value: float,
+    minimum: float,
+    maximum: float,
+    step: float,
+    unit: string,
+    action: string,
+    mode: string,
+    preset: string,
+    humidity: string,
+    can-adjust: bool,
+    can-adjust-range: bool,
+}
+
 export struct TileItem {
     kind: string,
+    category: string,
     action-enabled: bool,
     entity-id: string,
     name: string,
@@ -123,6 +153,10 @@ export struct TileItem {
     unavailable: bool,
     stale: bool,
     command-enabled: bool,
+    climate: ClimateData,
+    media-title: string,
+    media-artist: string,
+    artwork: image,
 }
 
 export struct RoomItem {
@@ -143,7 +177,21 @@ export struct InputItem {
     kind: string,
     value: string,
     options: [string],
+    minimum: float,
+    maximum: float,
+    step: float,
     required: bool,
+}
+
+export struct EntityPresentationData {
+    domain: string,
+    family: string,
+    eyebrow: string,
+    headline: string,
+    supporting: string,
+    has-secondary: bool,
+    active: bool,
+    visual-value: float,
 }
 
 export struct ControlItem {
@@ -161,9 +209,13 @@ export struct ControlItem {
     dangerous: bool,
     icon-key: string,
     group: string,
+    open: bool,
 }
 
 export struct ResultItem {
+    thumbnail-url: string,
+    thumbnail: image,
+    thumbnail-requested: bool,
     title: string,
     subtitle: string,
     action: string,
@@ -172,18 +224,24 @@ export struct ResultItem {
     secondary-argument: string,
 }
 
+export struct HistoryPoint {
+    fraction: float,
+    label: string,
+}
+
 export struct DetailsItem {
     entity-id: string,
     name: string,
     value: string,
     update-time: string,
+    timestamp-label: string,
     reason: string,
     attributes: string,
     icon: EntityIcon,
     unavailable: bool,
     can-toggle: bool,
     controls-enabled: bool,
-    // "none", "slider", "options", "lock", "media", "alarm", "camera" or "automation".
+    // "none", "slider", "options", "lock", "media", "climate", "alarm", "camera" or "automation".
     control: string,
     slider-action: string,
     slider-min: float,
@@ -200,6 +258,29 @@ export struct DetailsItem {
     actions: [ActionItem],
     camera-image: image,
     camera-loading: bool,
+    intercom-available: bool,
+    intercom-active: bool,
+    intercom-pending: bool,
+}
+
+export struct PlayerData {
+    state: string,
+    status: string,
+    source: string,
+    duration: float,
+    position-known: bool,
+    can-enqueue: bool,
+    primary: ControlItem,
+    previous: ControlItem,
+    next: ControlItem,
+    volume: ControlItem,
+    mute: ControlItem,
+    shuffle: ControlItem,
+    repeat: ControlItem,
+    can-seek: bool,
+    can-source: bool,
+    can-group: bool,
+    can-search: bool,
 }
 
 component ActionButton inherits Rectangle {
@@ -264,6 +345,11 @@ component LevelSlider inherits Rectangle {
     in property <bool> prominent: false;
     in property <int> decimals: 2;
     in property <bool> time-display: false;
+    in property <bool> temperature-scale: false;
+    in property <bool> show-range: false;
+    in property <bool> show-stepper: false;
+    in property <string> range-start-label;
+    in property <string> range-end-label;
     callback committed(float);
     accessible-role: slider;
     accessible-label: root.label;
@@ -288,7 +374,7 @@ component LevelSlider inherits Rectangle {
     private property <float> fraction: root.maximum > root.minimum
         ? Math.clamp((root.shown - root.minimum) / (root.maximum - root.minimum), 0, 1) : 0;
 
-    height: root.prominent ? 118px : 96px;
+    height: root.show-stepper ? 190px : root.prominent ? 118px : root.show-range ? 122px : 96px;
     opacity: root.enabled ? 1 : 0.45;
     changed value => { root.holding = false; }
     Timer {
@@ -319,8 +405,11 @@ component LevelSlider inherits Rectangle {
         track := Rectangle {
             height: 44px;
             border-radius: 22px;
-            background: Palette.inactive-surface;
+            background: root.temperature-scale
+                ? @linear-gradient(90deg, #ffad5c 0%, #ffe0a3 38%, #f1f3e9 54%, #91c8ff 100%)
+                : Palette.inactive-surface;
             Rectangle {
+                visible: !root.temperature-scale;
                 x: 0px;
                 width: max(44px, parent.width * root.fraction);
                 height: parent.height;
@@ -355,6 +444,177 @@ component LevelSlider inherits Rectangle {
                 }
                 moved => { if root.dragging { root.pick(self.mouse-x); } }
             }
+        }
+        if root.show-range: HorizontalLayout {
+            Text {
+                text: root.range-start-label != "" ? root.range-start-label
+                    : Math.round(root.minimum * Math.pow(10, root.decimals)) / Math.pow(10, root.decimals) + (root.unit == "" ? "" : " " + root.unit);
+                color: Palette.muted;
+                font-size: 15px;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: root.range-end-label != "" ? root.range-end-label
+                    : Math.round(root.maximum * Math.pow(10, root.decimals)) / Math.pow(10, root.decimals) + (root.unit == "" ? "" : " " + root.unit);
+                color: Palette.muted;
+                font-size: 15px;
+            }
+        }
+        if root.show-stepper: HorizontalLayout {
+            height: 56px;
+            spacing: 28px;
+            Rectangle { horizontal-stretch: 1; }
+            for delta in [-1, 1]: Rectangle {
+                width: 56px; height: 56px; border-radius: 28px;
+                background: Palette.surface-alt; border-width: 1px; border-color: Palette.border;
+                accessible-role: button;
+                accessible-label: delta < 0 ? "Decrease" : "Increase";
+                accessible-action-default => { if root.enabled { root.commit-accessible(root.shown + delta * root.step); } }
+                Text {
+                    text: delta < 0 ? "−" : "+"; color: Palette.text; font-size: 35px;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+                TouchArea { enabled: root.enabled; clicked => { root.commit-accessible(root.shown + delta * root.step); } }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+}
+
+component ValueDial inherits Rectangle {
+    in property <string> label;
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <float> step: 1;
+    in property <float> value;
+    in property <string> unit;
+    in property <bool> enabled: true;
+    callback committed(float);
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-value: root.shown;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+    accessible-action-set-value(v) => {
+        if root.enabled && v.is-float() { root.commit-value(v.to-float()); }
+    }
+    accessible-action-increment => { if root.enabled { root.commit-value(root.shown + root.step); } }
+    accessible-action-decrement => { if root.enabled { root.commit-value(root.shown - root.step); } }
+
+    min-height: min(root.width, 320px);
+    preferred-height: min(root.width, 380px);
+    background: transparent;
+    private property <bool> dragging: false;
+    private property <bool> holding: false;
+    private property <float> preview: root.value;
+    private property <float> shown: (root.dragging || root.holding) ? root.preview : root.value;
+    private property <float> ratio: root.maximum > root.minimum
+        ? Math.clamp((root.shown - root.minimum) / (root.maximum - root.minimum), 0, 1) : 0;
+    private property <angle> knob-angle: -210deg + root.ratio * 240deg;
+    private property <length> diameter: min(root.width, root.height);
+    private property <length> radius: root.diameter * 0.36;
+    opacity: root.enabled ? 1 : 0.45;
+    changed value => { if (!root.dragging) { root.holding = false; root.preview = root.value; } }
+    Timer {
+        interval: 2500ms;
+        running: root.holding && !root.dragging;
+        triggered => { root.holding = false; }
+    }
+    pure function snap(raw: float) -> float {
+        return Math.clamp(root.minimum + Math.round((raw - root.minimum) / root.step) * root.step, root.minimum, root.maximum);
+    }
+    function commit-value(raw: float) {
+        root.preview = root.snap(raw);
+        root.holding = true;
+        root.committed(root.preview);
+    }
+    function pick(x: length, y: length) {
+        root.preview = root.snap(root.minimum + Math.clamp(
+            ((Math.atan2((y - root.diameter / 2) / 1px, (x - root.width / 2) / 1px) > 30deg
+                ? Math.atan2((y - root.diameter / 2) / 1px, (x - root.width / 2) / 1px) - 1turn
+                : Math.atan2((y - root.diameter / 2) / 1px, (x - root.width / 2) / 1px)) + 210deg) / 240deg,
+            0, 1
+        ) * (root.maximum - root.minimum));
+    }
+
+    Path {
+        x: (root.width - root.diameter) / 2;
+        width: root.diameter; height: root.diameter;
+        viewbox-width: 100; viewbox-height: 100;
+        commands: "M 17.09 69 A 38 38 0 1 1 82.91 69";
+        fill: transparent;
+        stroke: Palette.inactive-surface;
+        stroke-width: max(13px, root.diameter * 0.052);
+        stroke-line-cap: round;
+    }
+    Path {
+        visible: root.ratio > 0.002;
+        x: (root.width - root.diameter) / 2;
+        width: root.diameter; height: root.diameter;
+        viewbox-width: 100; viewbox-height: 100;
+        commands: "M 17.09 69 A 38 38 0 " + (root.ratio > 0.75 ? "1" : "0") + " 1 "
+            + (50 + 38 * Math.cos(root.knob-angle)) + " "
+            + (50 + 38 * Math.sin(root.knob-angle));
+        fill: transparent;
+        stroke: Palette.accent-fill;
+        stroke-width: max(13px, root.diameter * 0.052);
+        stroke-line-cap: round;
+    }
+    Rectangle {
+        width: max(24px, root.diameter * 0.072); height: self.width;
+        border-radius: self.width / 2;
+        x: root.width / 2 + root.radius * Math.cos(root.knob-angle) - self.width / 2;
+        y: root.diameter / 2 + root.radius * Math.sin(root.knob-angle) - self.height / 2;
+        background: #ffffff;
+        border-width: max(3px, root.diameter * 0.01);
+        border-color: Palette.accent-line;
+    }
+    VerticalLayout {
+        x: (root.width - root.diameter * 0.62) / 2;
+        y: root.diameter * 0.25;
+        width: root.diameter * 0.62;
+        height: root.diameter * 0.28;
+        alignment: center;
+        spacing: 6px;
+        Text { text: root.label; color: Palette.muted; font-size: 19px; font-weight: 600; horizontal-alignment: center; overflow: elide; }
+        Text {
+            text: (Math.round(root.shown * 100) / 100) + (root.unit == "" ? "" : " " + root.unit);
+            color: Palette.text; font-size: 48px; font-weight: 650; horizontal-alignment: center; overflow: elide;
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        height: root.height - 78px;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.dragging = true; root.pick(self.mouse-x, self.mouse-y);
+            } else if event.kind == PointerEventKind.up && root.dragging {
+                root.dragging = false; root.holding = true; root.committed(root.preview);
+            } else if event.kind == PointerEventKind.cancel {
+                root.dragging = false; root.preview = root.value;
+            }
+        }
+        moved => { if root.dragging { root.pick(self.mouse-x, self.mouse-y); } }
+    }
+    HorizontalLayout {
+        x: (root.width - 148px) / 2;
+        y: root.height - 66px;
+        width: 148px;
+        height: 56px;
+        spacing: 36px;
+        for delta in [-1, 1]: Rectangle {
+            width: 56px; height: 56px; border-radius: 28px;
+            background: Palette.surface-alt; border-width: 1px; border-color: Palette.border;
+            accessible-role: button;
+            accessible-label: delta < 0 ? "Decrease" : "Increase";
+            accessible-action-default => { if root.enabled { root.commit-value(root.shown + delta * root.step); } }
+            Text {
+                text: delta < 0 ? "−" : "+"; color: Palette.text; font-size: 35px;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            TouchArea { enabled: root.enabled; clicked => { root.commit-value(root.shown + delta * root.step); } }
         }
     }
 }
@@ -500,6 +760,51 @@ component DetailField inherits Rectangle {
     }
 }
 
+component ChoiceChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    callback chosen();
+    height: 52px;
+    border-radius: 26px;
+    background: root.selected ? Palette.accent-fill : Palette.surface-alt;
+    border-width: 1px;
+    border-color: root.selected ? Palette.accent-line : Palette.border;
+    opacity: root.enabled ? 1 : 0.45;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { if root.enabled { root.chosen(); } }
+    Text {
+        x: 16px; width: parent.width - 32px; height: parent.height;
+        text: root.label;
+        color: root.selected ? Palette.page : Palette.text;
+        font-size: 17px; font-weight: root.selected ? 700 : 550;
+        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+    }
+    TouchArea { enabled: root.enabled; clicked => { root.chosen(); } }
+}
+
+component CoverPositionGraphic inherits Rectangle {
+    in property <float> position;
+    width: 78px; height: 86px;
+    background: transparent;
+    Rectangle {
+        x: 7px; y: 4px; width: parent.width - 14px; height: parent.height - 8px;
+        border-radius: 6px; border-width: 4px; border-color: Palette.icon;
+        background: Palette.surface;
+        clip: true;
+        curtain := Rectangle {
+            width: parent.width;
+            height: max(9px, parent.height * (1 - Math.clamp(root.position, 0, 100) / 100));
+            background: Palette.active-surface;
+            for slat in 6: Rectangle {
+                x: 4px; y: (slat + 1) * curtain.height / 7;
+                width: parent.width - 8px; height: 2px; background: Palette.accent-line;
+            }
+        }
+    }
+}
+
 component EntityControlCard inherits Rectangle {
     in property <ControlItem> item;
     in property <bool> german;
@@ -507,11 +812,44 @@ component EntityControlCard inherits Rectangle {
     in property <float> media-position: -1;
     in-out property <[InputItem]> fields: item.inputs;
     private property <bool> editing: false;
-    private property <bool> expanded: false;
+    private property <bool> expanded: item.open;
+    private property <bool> chip-choice: item.kind == "select" && (item.key == "hvac_mode" || item.key == "preset_mode" || item.key == "fan_mode" || item.key == "swing_mode");
     callback action(string, string);
     callback submit(string, [InputItem]);
     callback virtual-key(string);
     callback editing-changed(bool);
+    pure function choice-label(key: string, value: string) -> string {
+        return key == "hvac_mode"
+            ? value == "heat" ? (root.german ? "Heizen" : "Heat")
+            : value == "cool" ? (root.german ? "Kühlen" : "Cool")
+            : value == "heat_cool" ? (root.german ? "Heizen/Kühlen" : "Heat/Cool")
+            : value == "dry" ? (root.german ? "Entfeuchten" : "Dry")
+            : value == "fan_only" ? (root.german ? "Lüften" : "Fan only")
+            : value == "off" ? (root.german ? "Aus" : "Off")
+            : value == "auto" ? "Auto" : value
+        : key == "preset_mode"
+            ? value == "none" ? (root.german ? "Standard" : "None")
+            : value == "eco" ? "Eco"
+            : value == "comfort" ? (root.german ? "Komfort" : "Comfort")
+            : value == "away" ? (root.german ? "Abwesend" : "Away")
+            : value == "home" ? (root.german ? "Zuhause" : "Home")
+            : value == "sleep" ? (root.german ? "Schlaf" : "Sleep")
+            : value == "boost" ? "Boost" : value
+        : key == "fan_mode"
+            ? value == "auto" ? "Auto"
+            : value == "low" ? (root.german ? "Niedrig" : "Low")
+            : value == "medium" || value == "middle" ? (root.german ? "Mittel" : "Medium")
+            : value == "high" ? (root.german ? "Hoch" : "High")
+            : value
+        : key == "swing_mode"
+            ? value == "off" ? (root.german ? "Aus" : "Off")
+            : value == "on" ? (root.german ? "Ein" : "On")
+            : value == "vertical" ? (root.german ? "Vertikal" : "Vertical")
+            : value == "horizontal" ? (root.german ? "Horizontal" : "Horizontal")
+            : value == "both" ? (root.german ? "Beide" : "Both")
+            : value
+        : value;
+    }
     background: transparent;
     preferred-height: content.preferred-height;
     content := VerticalLayout {
@@ -525,9 +863,21 @@ component EntityControlCard inherits Rectangle {
                 minimum: item.minimum; maximum: item.maximum; step: item.step;
                 value: item.key == "media_seek" && root.media-position >= 0 ? root.media-position : item.value.to-float(); unit: item.unit;
                 time-display: item.key == "media_seek";
+                temperature-scale: item.key == "color_temp";
+                show-range: item.key != "media_seek" && item.key != "media_volume";
+                show-stepper: item.key == "set_value";
+                range-start-label: item.key == "color_temp" ? (root.german ? "Warm" : "Warm") : "";
+                range-end-label: item.key == "color_temp" ? (root.german ? "Kalt" : "Cool") : "";
                 decimals: item.step < 0.001 ? 6 : item.step < 0.01 ? 3 : 2;
                 committed(value) => { root.action(item.key, value); }
             }
+        }
+        if item.kind == "dial": ValueDial {
+            label: item.label;
+            minimum: item.minimum; maximum: item.maximum; step: item.step;
+            value: item.value.to-float(); unit: item.unit;
+            enabled: item.enabled && root.allow-actions;
+            committed(value) => { root.action(item.key, value); }
         }
         if item.group == "explanation": Text {
             text: item.label; color: Palette.muted; font-size: 20px; wrap: word-wrap;
@@ -537,13 +887,13 @@ component EntityControlCard inherits Rectangle {
             icon: Icons.control(item.icon-key);
             enabled: item.enabled && root.allow-actions;
             danger: item.dangerous;
-            primary: item.kind == "toggle" && item.value == "true";
+            primary: item.group == "primary" || (item.kind == "toggle" && item.value == "true");
             clicked => { root.action(item.key, item.kind == "toggle" ? (item.value == "true" ? "false" : "true") : item.value); }
         }
-        if item.kind == "select": VerticalLayout {
+        if item.kind == "select" && !root.chip-choice: VerticalLayout {
             spacing: 8px;
             ActionButton {
-                label: item.label + (item.value == "" ? "" : " · " + item.value);
+                label: item.label + (item.value == "" ? "" : " · " + root.choice-label(item.key, item.value));
                 icon: @image-url("../../../assets/icons/chevron-right.svg");
                 enabled: item.enabled && root.allow-actions;
                 clicked => { root.expanded = !root.expanded; root.editing-changed(root.expanded); }
@@ -551,12 +901,32 @@ component EntityControlCard inherits Rectangle {
             if root.expanded: VerticalLayout {
                 spacing: 8px;
                 for option in item.options: OptionRow {
-                    label: option; selected: option == item.value; enabled: item.enabled && root.allow-actions;
+                    label: root.choice-label(item.key, option); selected: option == item.value; enabled: item.enabled && root.allow-actions;
                     chosen => { root.action(item.key, option); root.expanded = false; root.editing-changed(false); }
                 }
             }
         }
-        if item.kind == "form" && item.group != "explanation": ActionButton {
+        if root.chip-choice: VerticalLayout {
+            spacing: 8px;
+            Text { text: item.label; color: Palette.text; font-size: 20px; font-weight: 650; }
+            Flickable {
+                height: 54px;
+                content-width: max(self.width, item.options.length * 144px + max(0, item.options.length - 1) * 8px);
+                content-height: self.height;
+                chip-row := HorizontalLayout {
+                    width: item.options.length * 144px + max(0, item.options.length - 1) * 8px;
+                    spacing: 8px;
+                    for option in item.options: ChoiceChip {
+                        width: 144px;
+                        label: root.choice-label(item.key, option);
+                        selected: option == item.value;
+                        enabled: item.enabled && root.allow-actions;
+                        chosen => { root.action(item.key, option); }
+                    }
+                }
+            }
+        }
+        if item.kind == "form" && item.group != "explanation" && !item.open: ActionButton {
             label: item.label; icon: Icons.control(item.icon-key); enabled: item.enabled && root.allow-actions; danger: item.dangerous;
             clicked => { root.expanded = !root.expanded; root.editing-changed(root.expanded); }
         }
@@ -586,13 +956,20 @@ component EntityControlCard inherits Rectangle {
                         text: field.value;
                         enabled: item.enabled && root.allow-actions;
                         color: Palette.text; font-size: 22px;
-                        input-type: field.kind == "password" ? InputType.password : InputType.text;
+                        input-type: field.kind == "password" ? InputType.password
+                            : field.kind == "number" ? InputType.decimal : InputType.text;
                         single-line: true;
                         edited => { root.fields[index].value = self.text; }
                         changed has-focus => {
                             if self.has-focus { root.editing = true; root.editing-changed(true); }
                         }
                     }
+                }
+                if field.kind == "number": Text {
+                    text: (root.german ? "Bereich " : "Range ") + field.minimum + "–" + field.maximum
+                        + (root.german ? " · Schritt " : " · Step ") + field.step;
+                    color: Palette.subtle;
+                    font-size: 15px;
                 }
             }
             if root.editing: VirtualKeyboard {
@@ -604,7 +981,7 @@ component EntityControlCard inherits Rectangle {
                 }
             }
             ActionButton {
-                label: root.german ? "Anwenden" : "Apply";
+                label: item.label;
                 enabled: item.enabled && root.allow-actions;
                 danger: item.dangerous;
                 primary: !item.dangerous;
@@ -694,6 +1071,7 @@ component EntityTile inherits Rectangle {
     in property <bool> german;
     callback activate();
     callback request-details();
+    callback adjust-temperature(float);
     callback activity();
 
     private property <string> pressed-id: "";
@@ -715,7 +1093,7 @@ component EntityTile inherits Rectangle {
     background: touch-area.pressed && !root.tap-cancelled
         ? Palette.surface-pressed : item.active && item.kind == "control" ? Palette.active-surface : Palette.surface;
 
-    HorizontalLayout {
+    if item.kind != "climate" && item.kind != "media": HorizontalLayout {
         padding: 16px;
         // Match the leading inset: 16 px edge + 56 px action + 12 px text gap.
         padding-right: 84px;
@@ -790,6 +1168,56 @@ component EntityTile inherits Rectangle {
         }
     }
 
+    if item.kind == "climate": Rectangle {
+        x: 16px; y: 12px; width: parent.width - 148px; height: parent.height - 24px;
+        Rectangle {
+            x: 0px; y: 16px; width: 52px; height: 52px; border-radius: 16px;
+            background: item.active ? Palette.active-surface : Palette.inactive-surface;
+            Image { source: @image-url("../../../assets/icons/thermometer.svg"); width: 34px; height: 34px; x: 9px; y: 9px; colorize: item.active ? Palette.accent : Palette.icon; }
+        }
+        Text { x: 64px; y: 0px; width: parent.width - 64px; height: 27px; text: item.name; color: Palette.text; font-size: 21px; font-weight: 600; overflow: elide; }
+        Text {
+            x: 64px; y: 29px; width: parent.width - 64px; height: 37px;
+            text: item.climate.current-known ? item.climate.current : (root.german ? "Istwert unbekannt" : "Current unknown");
+            color: item.unavailable || item.stale ? Palette.subtle : Palette.text;
+            font-size: item.climate.current-known ? 30px : 17px; font-weight: 600; overflow: elide;
+        }
+        Text {
+            x: 64px; y: 70px; width: parent.width - 64px; height: 24px;
+            text: item.pending ? item.value : item.failed ? item.value
+                : item.climate.target-known ? (root.german ? "Ziel " : "Target ") + item.climate.target + " · " + item.climate.action
+                : item.climate.action;
+            color: item.failed ? Palette.error : item.pending ? Palette.warning : Palette.muted;
+            font-size: 17px; overflow: elide;
+        }
+    }
+
+    if item.kind == "media": Rectangle {
+        x: 16px; y: 12px; width: parent.width - 100px; height: parent.height - 24px;
+        private property <length> text-x: item.artwork.width > 0 ? 92px : 64px;
+        if item.artwork.width > 0: Rectangle {
+            x: 0px; y: 8px; width: 80px; height: 80px; border-radius: 14px;
+            background: Palette.surface-alt; clip: true;
+            Image { source: item.artwork; width: parent.width; height: parent.height; image-fit: cover; }
+        }
+        if item.artwork.width == 0: Rectangle {
+            x: 0px; y: 16px; width: 52px; height: 52px; border-radius: 16px;
+            background: item.active ? Palette.active-surface : Palette.inactive-surface;
+            Image { source: Icons.source(item.icon); width: 34px; height: 34px; x: 9px; y: 9px; colorize: item.active ? Palette.accent : Palette.icon; }
+        }
+        Text { x: parent.text-x; y: 0px; width: parent.width - parent.text-x; height: 24px; text: item.name; color: Palette.muted; font-size: 17px; overflow: elide; }
+        Text {
+            x: parent.text-x; y: 28px; width: parent.width - parent.text-x; height: 31px;
+            text: item.media-title == "" ? item.value : item.media-title;
+            color: Palette.text; font-size: 24px; font-weight: 600; overflow: elide;
+        }
+        Text {
+            x: parent.text-x; y: 65px; width: parent.width - parent.text-x; height: 24px;
+            text: item.media-artist == "" ? item.value : item.media-artist;
+            color: item.unavailable || item.stale ? Palette.subtle : Palette.muted; font-size: 18px; overflow: elide;
+        }
+    }
+
     touch-area := TouchArea {
         pointer-event(event) => {
             if event.kind == PointerEventKind.down {
@@ -832,7 +1260,7 @@ component EntityTile inherits Rectangle {
         }
     }
 
-    Rectangle {
+    if item.kind != "climate": Rectangle {
         accessible-role: button;
         accessible-label: (item.action-enabled && item.kind == "control"
             ? (item.active ? (root.german ? "Ausschalten: " : "Turn off: ") : (root.german ? "Einschalten: " : "Turn on: "))
@@ -865,6 +1293,27 @@ component EntityTile inherits Rectangle {
             clicked => {
                 if item.action-enabled && (item.kind == "control" || item.kind == "scene" || item.kind == "media") { root.activate(); }
                 else { root.request-details(); }
+            }
+        }
+    }
+    if item.kind == "climate": HorizontalLayout {
+        x: parent.width - 128px; y: (parent.height - 52px) / 2; width: 112px; height: 52px; spacing: 8px;
+        for delta in [-1, 1]: Rectangle {
+            width: 52px; height: 52px; border-radius: 16px;
+            border-width: 1px; border-color: Palette.border;
+            background: climate-step.pressed ? Palette.surface-pressed : Palette.soft;
+            accessible-role: button;
+            accessible-label: delta < 0 ? (root.german ? "Solltemperatur senken" : "Lower target temperature") : (root.german ? "Solltemperatur erhöhen" : "Raise target temperature");
+            accessible-enabled: item.climate.can-adjust && !item.pending;
+            accessible-action-default => {
+                if item.climate.can-adjust && !item.pending {
+                    root.adjust-temperature(Math.clamp(item.climate.target-value + delta * item.climate.step, item.climate.minimum, item.climate.maximum));
+                }
+            }
+            Text { text: delta < 0 ? "−" : "+"; color: item.climate.can-adjust && !item.pending ? Palette.accent : Palette.subtle; font-size: 32px; horizontal-alignment: center; vertical-alignment: center; }
+            climate-step := TouchArea {
+                enabled: item.climate.can-adjust && !item.pending;
+                clicked => { root.adjust-temperature(Math.clamp(item.climate.target-value + delta * item.climate.step, item.climate.minimum, item.climate.maximum)); }
             }
         }
     }
@@ -1052,6 +1501,7 @@ component EntityGrid inherits CardGrid {
     in property <[TileItem]> items;
     callback activate(string);
     callback request-details(string);
+    callback adjust-temperature(string, float);
     item-count: items.length;
     for tile[index] in root.items: EntityTile {
         width: root.cell-width;
@@ -1064,6 +1514,7 @@ component EntityGrid inherits CardGrid {
         german: root.german;
         activate => { root.activate(tile.entity-id); }
         request-details => { root.request-details(tile.entity-id); }
+        adjust-temperature(value) => { root.adjust-temperature(tile.entity-id, value); }
         activity => { root.activity(); }
     }
 }
@@ -1178,6 +1629,39 @@ component NavigationButton inherits Rectangle {
     nav-touch := TouchArea { clicked => { root.chosen(); } }
 }
 
+component CategoryButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback chosen();
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.chosen(); }
+    height: 52px;
+    border-radius: 15px;
+    border-width: root.selected ? 1.5px : 1px;
+    border-color: root.selected ? Palette.accent-line : Palette.border;
+    background: category-touch.pressed ? Palette.surface-pressed : root.selected ? Palette.selected-surface : Palette.surface;
+    Text {
+        text: root.label; color: root.selected ? Palette.accent : Palette.text;
+        font-size: 17px; font-weight: root.selected ? 700 : 550;
+        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+    }
+    category-touch := TouchArea { clicked => { root.chosen(); } }
+}
+
+component RoomCategoryBar inherits HorizontalLayout {
+    in property <bool> german;
+    in property <bool> has-lighting;
+    in property <bool> has-climate;
+    in property <bool> has-media;
+    in-out property <string> selected: "all";
+    height: 52px; spacing: 9px;
+    CategoryButton { label: root.german ? "Alle" : "All"; selected: root.selected == "all"; chosen => { root.selected = "all"; } }
+    if root.has-lighting: CategoryButton { label: root.german ? "Beleuchtung" : "Lighting"; selected: root.selected == "lighting"; chosen => { root.selected = "lighting"; } }
+    if root.has-climate: CategoryButton { label: root.german ? "Raumklima" : "Climate"; selected: root.selected == "climate"; chosen => { root.selected = "climate"; } }
+    if root.has-media: CategoryButton { label: root.german ? "Medien" : "Media"; selected: root.selected == "media"; chosen => { root.selected = "media"; } }
+}
+
 component LanguageSelector inherits Rectangle {
     in property <bool> german;
     in property <bool> dark-mode: Palette.dark;
@@ -1247,6 +1731,8 @@ component SetupProgressIndicator inherits Rectangle {
     width: 116px;
     height: 28px;
     background: transparent;
+    in property <color> active-color: Palette.accent-line;
+    in property <color> inactive-color: Palette.dot-off;
     private property <int> phase: 0;
 
     Timer {
@@ -1255,35 +1741,1096 @@ component SetupProgressIndicator inherits Rectangle {
         triggered => { root.phase = Math.mod(root.phase + 1, 3); }
     }
 
-    HorizontalLayout {
-        alignment: center;
-        spacing: 12px;
-        for dot[index] in 3: Rectangle {
-            width: index == root.phase ? 18px : 13px;
-            height: self.width;
-            border-radius: self.width / 2;
-            background: index == root.phase ? Palette.accent-line : Palette.dot-off;
-            animate width { duration: Palette.reduced-motion ? 0ms : 140ms; }
-            animate background { duration: Palette.reduced-motion ? 0ms : 140ms; }
+    for dot[index] in 3: Rectangle {
+        width: index == root.phase ? 18px : 13px;
+        height: self.width;
+        x: (root.width - self.width) / 2 + (index - 1) * 27px;
+        y: (root.height - self.height) / 2;
+        border-radius: self.width / 2;
+        background: index == root.phase ? root.active-color : root.inactive-color;
+        animate width { duration: Palette.reduced-motion ? 0ms : 140ms; }
+        animate background { duration: Palette.reduced-motion ? 0ms : 140ms; }
+    }
+}
+
+component BootConnectionStatus inherits Rectangle {
+    in property <string> stage;
+    in property <string> target;
+    in property <string> error-message;
+    in property <string> status-override;
+    in property <bool> german;
+    in property <bool> compact;
+    private property <bool> failed: root.error-message != "";
+    private property <string> status-text: root.failed
+        ? (root.german ? "Verbindung fehlgeschlagen" : "Connection failed")
+        : root.status-override != "" ? root.status-override
+        : root.stage == "boot" ? (root.german ? "Njörun startet …" : "Starting Njörun…")
+        : root.stage == "connecting" ? (root.german ? "WLAN wird verbunden …" : "Connecting to Wi-Fi…")
+        : root.stage == "discovering" ? (root.german ? "Home Assistant wird gesucht …" : "Looking for Home Assistant…")
+        : (root.german ? "Verbinde mit Home Assistant …" : "Connecting to Home Assistant…");
+    background: transparent;
+
+    VerticalLayout {
+        alignment: start;
+        spacing: root.compact ? 8px : 12px;
+
+        Rectangle {
+            height: root.compact ? 30px : 36px;
+            background: transparent;
+            if !root.failed: SetupProgressIndicator {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                active-color: #75e0c2;
+                inactive-color: #668b92;
+            }
+            if root.failed: Rectangle {
+                width: parent.height;
+                height: self.width;
+                x: (parent.width - self.width) / 2;
+                border-radius: self.width / 2;
+                border-width: 2px;
+                border-color: #ffb4ac;
+                background: #4d2525;
+                Text {
+                    text: "!";
+                    color: #ffb4ac;
+                    font-size: root.compact ? 21px : 25px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        Text {
+            text: root.status-text;
+            color: root.failed ? #ffb4ac : #edf8f5;
+            font-size: root.compact ? 32px : 42px;
+            font-weight: 650;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        if root.target != "": Text {
+            text: root.target;
+            color: #a8c4c7;
+            font-size: root.compact ? 20px : 25px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        if root.failed: Text {
+            text: root.error-message;
+            color: #ffb4ac;
+            font-size: root.compact ? 20px : 25px;
+            line-height-factor: 1.25;
+            horizontal-alignment: center;
+            wrap: word-wrap;
         }
     }
 }
 
+component BootScreen inherits Rectangle {
+    in property <string> version;
+    in property <bool> german;
+    in property <string> stage: "boot";
+    in property <string> target;
+    in property <string> error-message;
+    in property <string> status-override;
+    private property <bool> compact: root.height < 700px;
+    private property <bool> wide: root.width > root.height;
+    private property <length> mark-size: root.compact ? 112px : root.wide ? 144px : 192px;
+    private property <length> footer-margin: root.compact ? 20px : 36px;
+    background: #0c1d27;
+
+    identity := VerticalLayout {
+        width: min(parent.width - 48px, 540px);
+        height: root.mark-size + (root.compact ? 107px : 124px);
+        alignment: start;
+        x: (parent.width - self.width) / 2;
+        y: max(24px, root.height * (root.compact ? 0.08 : root.wide ? 0.12 : 0.20));
+        spacing: 6px;
+
+        Rectangle {
+            height: root.mark-size;
+            Image {
+                width: root.mark-size;
+                height: root.mark-size;
+                x: (parent.width - self.width) / 2;
+                source: @image-url("../../../assets/brand/mark.svg");
+                image-fit: contain;
+            }
+        }
+        Text {
+            height: root.compact ? 47px : 64px;
+            text: "Njörun";
+            color: #edf8f5;
+            font-size: root.compact ? 38px : 52px;
+            font-weight: 600;
+            letter-spacing: -0.7px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Text {
+            height: 22px;
+            text: "© 2026 Fabian Schmieder";
+            color: #a8c4c7;
+            font-size: root.compact ? 12px : 15px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Text {
+            height: 20px;
+            text: "Version " + root.version;
+            color: #86a7ab;
+            font-size: root.compact ? 12px : 14px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    BootConnectionStatus {
+        x: (parent.width - self.width) / 2;
+        y: identity.y + identity.height + (root.compact ? 38px : root.wide ? 56px : 72px);
+        width: min(parent.width - 48px, 704px);
+        height: max(0px, footer.y - self.y - 16px);
+        compact: root.compact;
+        stage: root.stage;
+        target: root.target;
+        error-message: root.error-message;
+        german: root.german;
+        status-override: root.status-override;
+    }
+
+    footer := Rectangle {
+        x: 20px;
+        y: parent.height - self.height - root.footer-margin;
+        width: parent.width - 40px;
+        height: root.compact ? 24px : 28px;
+        background: transparent;
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            Rectangle {
+                width: root.compact ? 16px : 18px;
+                height: parent.height;
+                background: transparent;
+                Image {
+                    width: parent.width;
+                    height: self.width;
+                    y: (parent.height - self.height) / 2;
+                    source: @image-url("../../../assets/icons/github.svg");
+                    image-fit: contain;
+                }
+            }
+            Text {
+                text: "Licensed under the GPL‑3.0 · Source code on GitHub";
+                color: #86a7ab;
+                font-size: root.compact ? 11px : 13px;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+component StatusMarquee inherits Rectangle {
+    in property <string> text;
+    in property <color> text-color;
+    in property <length> font-size: 18px;
+    in property <bool> center-short: false;
+    out property <length> natural-width: label.preferred-width;
+    private property <length> travel: max(0px, root.natural-width - root.width);
+    private property <length> offset: 0px;
+    private property <int> pause-ticks: 27;
+    min-width: 0px;
+    background: transparent;
+    clip: true;
+
+    function reset-scroll() {
+        root.offset = 0px;
+        root.pause-ticks = 27;
+    }
+    changed text => { root.reset-scroll(); }
+    changed travel => { root.reset-scroll(); }
+
+    Timer {
+        interval: 45ms;
+        running: !Palette.reduced-motion && root.travel > 0px;
+        triggered => {
+            if root.pause-ticks > 0 {
+                root.pause-ticks -= 1;
+            } else if root.offset >= root.travel {
+                root.reset-scroll();
+            } else {
+                root.offset = min(root.offset + 2px, root.travel);
+                if root.offset >= root.travel {
+                    root.pause-ticks = 27;
+                }
+            }
+        }
+    }
+
+    label := Text {
+        x: root.travel > 0px
+            ? (Palette.reduced-motion ? 0px : -root.offset)
+            : (root.center-short ? (root.width - self.width) / 2 : 0px);
+        width: Palette.reduced-motion && root.travel > 0px ? root.width : self.preferred-width;
+        height: parent.height;
+        text: root.text;
+        color: root.text-color;
+        font-size: root.font-size;
+        vertical-alignment: center;
+        overflow: Palette.reduced-motion ? elide : clip;
+    }
+}
+
+component PlayerButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    in property <bool> selected: false;
+    in property <bool> surface: false;
+    in property <length> icon-size: primary ? 44px : 28px;
+    callback clicked();
+    width: root.primary ? 104px : 56px;
+    height: self.width;
+    border-radius: root.primary ? self.width / 2 : 14px;
+    opacity: root.enabled ? 1 : 0.4;
+    background: touch.pressed ? Palette.surface-pressed
+        : root.primary || root.selected ? Palette.accent
+        : root.surface ? Palette.surface-alt : transparent;
+    border-width: Palette.increased-contrast && root.surface ? 1px : 0px;
+    border-color: Palette.border;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    Image {
+        source: root.icon;
+        width: root.icon-size; height: self.width;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        colorize: (root.primary || root.selected) && !touch.pressed ? Palette.page : Palette.text;
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+component ClimateStepButton inherits Rectangle {
+    in property <string> symbol;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 64px;
+    height: 64px;
+    border-radius: self.width / 2;
+    opacity: root.enabled ? 1 : 0.4;
+    background: step-touch.pressed ? Palette.surface-pressed : Palette.surface-alt;
+    border-width: Palette.increased-contrast ? 2px : 1px;
+    border-color: Palette.border;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    Text {
+        text: root.symbol;
+        color: Palette.text;
+        font-size: 38px;
+        font-weight: 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    step-touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+component PlayerFooterButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 56px; border-radius: 16px;
+    background: touch.pressed ? Palette.surface-pressed : Palette.surface-alt;
+    border-width: 1px; border-color: Palette.border;
+    opacity: root.enabled ? 1 : 0.4;
+    accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    if root.width >= 160px: HorizontalLayout {
+        alignment: center; spacing: 10px;
+        Image { source: root.icon; width: 24px; height: 24px; y: (parent.height - self.height) / 2; colorize: Palette.accent; }
+        Text { text: root.label; color: Palette.text; font-size: 18px; font-weight: 600; vertical-alignment: center; }
+    }
+    if root.width < 160px: VerticalLayout {
+        alignment: center; spacing: 4px; padding: 4px;
+        Image { source: root.icon; width: 24px; height: 24px; x: (parent.width - self.width) / 2; colorize: Palette.accent; }
+        Text { text: root.label; color: Palette.text; font-size: 16px; font-weight: 600; horizontal-alignment: center; overflow: elide; }
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+component PlayerSlider inherits Rectangle {
+    in property <float> value;
+    in property <float> maximum: 100;
+    in property <bool> known: true;
+    in property <bool> enabled: true;
+    in property <string> label;
+    out property <float> shown: root.dragging || root.holding ? root.drag-value : root.value;
+    private property <float> drag-value;
+    private property <bool> dragging: false;
+    private property <bool> holding: false;
+    callback committed(float);
+    height: 56px;
+    accessible-role: slider; accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-value: root.shown; accessible-value-minimum: 0;
+    accessible-value-maximum: root.maximum; accessible-value-step: 1;
+    accessible-action-set-value(v) => { if root.enabled && v.is-float() { root.committed(Math.clamp(v.to-float(), 0, root.maximum)); } }
+    accessible-action-increment => { if root.enabled { root.committed(min(root.maximum, root.shown + 1)); } }
+    accessible-action-decrement => { if root.enabled { root.committed(max(0, root.shown - 1)); } }
+    changed value => { if !root.dragging { root.holding = false; } }
+    Timer { interval: 2500ms; running: root.holding; triggered => { root.holding = false; } }
+    function pick(x: length) { root.drag-value = Math.round(Math.clamp(x / root.width, 0, 1) * root.maximum); }
+    Rectangle {
+        x: 0px; y: (parent.height - 8px) / 2; height: 8px; width: parent.width;
+        border-radius: 4px; background: Palette.surface-alt;
+        if root.known: Rectangle {
+            x: 0px; y: 0px;
+            width: parent.width * Math.clamp(root.shown / max(1, root.maximum), 0, 1);
+            height: parent.height; border-radius: 4px; background: Palette.accent;
+        }
+    }
+    if root.known && root.enabled: Rectangle {
+        width: 24px; height: 24px; border-radius: 12px; background: Palette.accent;
+        x: Math.clamp(root.width * root.shown / max(1, root.maximum) - 12px, 0px, root.width - 24px);
+        y: (root.height - self.height) / 2;
+    }
+    TouchArea {
+        enabled: root.enabled;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down { root.dragging = true; root.pick(self.mouse-x); }
+            else if event.kind == PointerEventKind.up && root.dragging {
+                root.dragging = false; root.holding = true; root.committed(root.drag-value);
+            } else if event.kind == PointerEventKind.cancel { root.dragging = false; }
+        }
+        moved => { if root.dragging { root.pick(self.mouse-x); } }
+    }
+}
+
+component ClimatePanel inherits Rectangle {
+    in property <bool> german;
+    in property <string> name;
+    in property <string> room-name;
+    in property <ClimateData> data;
+    in property <[ControlItem]> controls;
+    in property <bool> allowed;
+    in property <string> error;
+    callback close();
+    callback action(string, string);
+    callback submit(string, [InputItem]);
+    callback virtual-key(string);
+    callback activity();
+    callback editing(bool);
+
+    private property <bool> wide: root.width >= 1000px && root.width > root.height;
+    private property <length> margin: root.wide ? 40px : 32px;
+    private property <length> dial-size: root.wide ? min(480px, root.height - 200px) : min(480px, root.width - 128px, max(280px, root.height * 0.43));
+    private property <float> target-source: root.data.target-value;
+    private property <float> preview-value: root.data.target-value;
+    private property <bool> dragging: false;
+    changed target-source => { if !root.dragging { root.preview-value = root.target-source; } }
+    background: Palette.page;
+
+    function dial-pick(x: length, y: length) {
+        root.preview-value = root.data.minimum + Math.round(
+            Math.clamp(
+                ((Math.atan2((y - root.dial-size / 2) / 1px, (x - root.dial-size / 2) / 1px) > 30deg
+                    ? Math.atan2((y - root.dial-size / 2) / 1px, (x - root.dial-size / 2) / 1px) - 1turn
+                    : Math.atan2((y - root.dial-size / 2) / 1px, (x - root.dial-size / 2) / 1px)) + 210deg) / 240deg,
+                0, 1
+            ) * (root.data.maximum - root.data.minimum) / root.data.step
+        ) * root.data.step;
+    }
+    pure function whole(value: float) -> float {
+        return value < 0 ? Math.ceil(value) : Math.floor(value);
+    }
+    pure function display(value: float) -> string {
+        return Math.round(root.data.step * 10) != root.data.step * 10
+            ? root.whole(value) + (root.german ? "," : ".")
+                + (Math.round(abs(value - root.whole(value)) * 100) < 10 ? "0" : "")
+                + Math.round(abs(value - root.whole(value)) * 100) + " " + root.data.unit
+            : root.data.step < 1
+                ? root.whole(value) + (root.german ? "," : ".")
+                    + Math.round(abs(value - root.whole(value)) * 10) + " " + root.data.unit
+                : Math.round(value) + " " + root.data.unit;
+    }
+
+    Rectangle {
+        x: root.margin; y: root.margin; width: root.width - 2 * root.margin; height: 64px;
+        PlayerButton {
+            x: 0px; width: 64px; height: 64px;
+            icon: @image-url("../../../assets/icons/chevron-left.svg");
+            label: root.german ? "Zurück" : "Back";
+            clicked => { root.close(); }
+        }
+        VerticalLayout {
+            x: 88px; width: parent.width - 104px; height: parent.height; alignment: center; spacing: 3px;
+            if root.room-name != "": Text { text: root.room-name; color: Palette.muted; font-size: 17px; overflow: elide; }
+            Text { text: root.name; color: Palette.text; font-size: 27px; font-weight: 650; overflow: elide; }
+        }
+    }
+
+    dial := Rectangle {
+        x: root.wide ? root.margin + (root.width * 0.54 - root.margin - self.width) / 2 : (root.width - self.width) / 2;
+        y: root.wide ? 124px + (root.height - 124px - root.margin - self.height) / 2 : 124px;
+        width: root.dial-size; height: root.dial-size;
+        private property <length> radius: self.width * 0.38;
+        private property <float> ratio: root.data.target-known
+            ? Math.clamp((root.preview-value - root.data.minimum) / max(0.1, root.data.maximum - root.data.minimum), 0, 1)
+            : 0;
+        private property <float> low-ratio: Math.clamp((root.data.low-value - root.data.minimum) / max(0.1, root.data.maximum - root.data.minimum), 0, 1);
+        private property <float> high-ratio: Math.clamp((root.data.high-value - root.data.minimum) / max(0.1, root.data.maximum - root.data.minimum), 0, 1);
+        private property <float> current-ratio: Math.clamp((root.data.current-value - root.data.minimum) / max(0.1, root.data.maximum - root.data.minimum), 0, 1);
+        private property <angle> knob-angle: -210deg + self.ratio * 240deg;
+        private property <angle> low-angle: -210deg + self.low-ratio * 240deg;
+        private property <angle> high-angle: -210deg + self.high-ratio * 240deg;
+        private property <angle> current-angle: -210deg + self.current-ratio * 240deg;
+        private property <color> progress-color: root.data.action == (root.german ? "Heizt" : "Heating") ? Palette.heat : Palette.accent;
+        Path {
+            width: parent.width; height: parent.height;
+            viewbox-width: 100; viewbox-height: 100;
+            commands: "M 17.09 69 A 38 38 0 1 1 82.91 69";
+            fill: transparent;
+            stroke: Palette.surface-alt;
+            stroke-width: max(14px, parent.width * 0.055);
+            stroke-line-cap: round;
+        }
+        Path {
+            visible: !root.data.range && parent.ratio > 0.002;
+            width: parent.width; height: parent.height;
+            viewbox-width: 100; viewbox-height: 100;
+            commands: "M 17.09 69 A 38 38 0 " + (parent.ratio > 0.75 ? "1" : "0") + " 1 "
+                + (50 + 38 * Math.cos(parent.knob-angle)) + " "
+                + (50 + 38 * Math.sin(parent.knob-angle));
+            fill: transparent;
+            stroke: parent.progress-color;
+            stroke-width: max(14px, parent.width * 0.055);
+            stroke-line-cap: round;
+        }
+        Path {
+            visible: root.data.range && parent.high-ratio > parent.low-ratio;
+            width: parent.width; height: parent.height;
+            viewbox-width: 100; viewbox-height: 100;
+            commands: "M " + (50 + 38 * Math.cos(parent.low-angle)) + " "
+                + (50 + 38 * Math.sin(parent.low-angle))
+                + " A 38 38 0 " + (parent.high-ratio - parent.low-ratio > 0.75 ? "1" : "0") + " 1 "
+                + (50 + 38 * Math.cos(parent.high-angle)) + " "
+                + (50 + 38 * Math.sin(parent.high-angle));
+            fill: transparent;
+            stroke: parent.progress-color;
+            stroke-width: max(14px, parent.width * 0.055);
+            stroke-line-cap: round;
+        }
+        if root.data.target-known && !root.data.range: Rectangle {
+            width: max(22px, parent.width * 0.07); height: self.width;
+            border-radius: self.width / 2;
+            x: parent.width / 2 + parent.radius * Math.cos(parent.knob-angle) - self.width / 2;
+            y: parent.height / 2 + parent.radius * Math.sin(parent.knob-angle) - self.height / 2;
+            background: #ffffff;
+            border-width: max(3px, parent.width * 0.012);
+            border-color: parent.progress-color;
+        }
+        if root.data.range: Rectangle {
+            width: max(22px, parent.width * 0.07); height: self.width;
+            border-radius: self.width / 2;
+            x: parent.width / 2 + parent.radius * Math.cos(parent.low-angle) - self.width / 2;
+            y: parent.height / 2 + parent.radius * Math.sin(parent.low-angle) - self.height / 2;
+            background: #ffffff;
+            border-width: max(3px, parent.width * 0.012);
+            border-color: parent.progress-color;
+        }
+        if root.data.range: Rectangle {
+            width: max(22px, parent.width * 0.07); height: self.width;
+            border-radius: self.width / 2;
+            x: parent.width / 2 + parent.radius * Math.cos(parent.high-angle) - self.width / 2;
+            y: parent.height / 2 + parent.radius * Math.sin(parent.high-angle) - self.height / 2;
+            background: #ffffff;
+            border-width: max(3px, parent.width * 0.012);
+            border-color: parent.progress-color;
+        }
+        if root.data.current-known: Rectangle {
+            width: max(12px, parent.width * 0.035); height: self.width;
+            border-radius: self.width / 2;
+            x: parent.width / 2 + parent.radius * 0.82 * Math.cos(parent.current-angle) - self.width / 2;
+            y: parent.height / 2 + parent.radius * 0.82 * Math.sin(parent.current-angle) - self.height / 2;
+            background: Palette.text;
+            border-width: 2px;
+            border-color: Palette.page;
+        }
+        VerticalLayout {
+            x: parent.width * (parent.width < 340px ? 0.12 : 0.16);
+            y: parent.height * 0.20;
+            width: parent.width * (parent.width < 340px ? 0.76 : 0.68);
+            height: parent.height * 0.50;
+            alignment: center; spacing: parent.width < 340px ? 4px : 8px;
+            Text { text: root.data.action; color: dial.progress-color; font-size: parent.width < 340px ? 18px : 22px; font-weight: 600; horizontal-alignment: center; overflow: elide; }
+            Text {
+                text: root.data.target-known ? (root.data.range ? root.data.target : root.display(root.preview-value)) : "—";
+                color: Palette.text;
+                font-size: parent.width < 340px ? (root.data.range ? 34px : 44px) : (root.data.range ? 44px : 62px);
+                font-weight: 500; horizontal-alignment: center; overflow: elide;
+            }
+            if root.data.current-known: Text { text: (root.german ? "Ist " : "Current ") + root.data.current; color: Palette.muted; font-size: parent.width < 340px ? 16px : 19px; horizontal-alignment: center; overflow: elide; }
+            if root.data.humidity != "": Text { text: (root.german ? "Luftfeuchte " : "Humidity ") + root.data.humidity; color: Palette.muted; font-size: parent.width < 340px ? 15px : 17px; horizontal-alignment: center; overflow: elide; }
+        }
+        dial-touch := TouchArea {
+            enabled: root.data.can-adjust && !root.data.range && root.allowed;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    root.dragging = true; root.dial-pick(self.mouse-x, self.mouse-y); root.activity();
+                } else if event.kind == PointerEventKind.up && root.dragging {
+                    root.dragging = false;
+                    root.action("set_temperature", "{\"temperature\":" + root.preview-value + "}");
+                } else if event.kind == PointerEventKind.cancel { root.dragging = false; root.preview-value = root.data.target-value; }
+            }
+            moved => { if root.dragging { root.dial-pick(self.mouse-x, self.mouse-y); } }
+        }
+        if root.data.target-known && !root.data.range: HorizontalLayout {
+            x: (parent.width - (parent.width < 340px ? 120px : 144px)) / 2;
+            y: parent.height - (parent.width < 340px ? 56px : 64px);
+            width: parent.width < 340px ? 120px : 144px;
+            height: parent.width < 340px ? 52px : 60px;
+            spacing: parent.width < 340px ? 16px : 24px;
+            for delta in [-1, 1]: ClimateStepButton {
+                width: root.dial-size < 340px ? 52px : 60px; height: self.width;
+                symbol: delta < 0 ? "−" : "+";
+                label: delta < 0 ? (root.german ? "Solltemperatur senken" : "Lower target temperature") : (root.german ? "Solltemperatur erhöhen" : "Raise target temperature");
+                enabled: root.data.can-adjust && root.allowed;
+                clicked => {
+                    root.preview-value = Math.clamp(root.data.target-value + delta * root.data.step, root.data.minimum, root.data.maximum);
+                    root.action("set_temperature", "{\"temperature\":" + root.preview-value + "}");
+                }
+            }
+        }
+    }
+
+    secondary := Rectangle {
+        x: root.wide ? root.width * 0.56 : root.margin;
+        y: root.wide ? 124px : 124px + root.dial-size * 0.78;
+        width: root.wide ? root.width - self.x - root.margin : root.width - 2 * root.margin;
+        height: root.height - self.y - root.margin;
+        Flickable {
+            width: parent.width; height: parent.height;
+            content-width: self.width; content-height: secondary-body.preferred-height;
+            secondary-body := VerticalLayout {
+                width: parent.width; spacing: 12px;
+                if root.data.range: HorizontalLayout {
+                    height: 116px; spacing: 12px;
+                    for target in ["low", "high"]: Rectangle {
+                        border-radius: 18px; background: Palette.surface; border-width: 1px; border-color: Palette.border;
+                        Text { x: 14px; y: 10px; width: parent.width - 28px; text: target == "low" ? (root.german ? "Unteres Ziel" : "Lower target") : (root.german ? "Oberes Ziel" : "Upper target"); color: Palette.muted; font-size: 17px; horizontal-alignment: center; }
+                        Text { x: 70px; y: 44px; width: parent.width - 140px; text: root.display(target == "low" ? root.data.low-value : root.data.high-value); color: Palette.text; font-size: 27px; font-weight: 600; horizontal-alignment: center; }
+                        for delta in [-1, 1]: ClimateStepButton {
+                            x: delta < 0 ? 10px : parent.width - 62px; y: 48px; width: 52px; height: 52px;
+                            symbol: delta < 0 ? "−" : "+";
+                            label: delta < 0 ? (root.german ? "Temperatur senken" : "Lower temperature") : (root.german ? "Temperatur erhöhen" : "Raise temperature");
+                            enabled: root.data.can-adjust-range && root.allowed;
+                            clicked => {
+                                root.action("set_temperature_range", "{\"target_temp_low\":"
+                                    + (target == "low" ? Math.min(root.data.low-value + delta * root.data.step, root.data.high-value - root.data.step) : root.data.low-value)
+                                    + ",\"target_temp_high\":"
+                                    + (target == "high" ? Math.max(root.data.high-value + delta * root.data.step, root.data.low-value + root.data.step) : root.data.high-value) + "}");
+                            }
+                        }
+                    }
+                }
+                for control in root.controls: Rectangle {
+                    private property <bool> show: control.key != "set_temperature"
+                        && control.key != "set_temperature_range"
+                        && !(control.key == "turn_on" && root.data.mode != (root.german ? "Aus" : "Off"))
+                        && !(control.key == "turn_off" && root.data.mode == (root.german ? "Aus" : "Off"));
+                    height: show ? climate-card.preferred-height + 12px : 0px;
+                    climate-card := EntityControlCard {
+                        y: 6px; height: self.preferred-height; visible: parent.show;
+                        item: control; german: root.german; allow-actions: root.allowed;
+                        action(key, value) => { root.action(key, value); }
+                        submit(key, fields) => { root.submit(key, fields); }
+                        virtual-key(key) => { root.virtual-key(key); }
+                        editing-changed(value) => { root.editing(value); }
+                    }
+                }
+                if root.error != "": Text { text: root.error; color: Palette.error; font-size: 20px; wrap: word-wrap; }
+            }
+        }
+    }
+}
+
+component MediaPlayer inherits Rectangle {
+    in property <bool> german;
+    in property <string> name;
+    in property <string> title;
+    in property <string> artist;
+    in property <string> album;
+    in property <PlayerData> data;
+    in property <float> position;
+    in property <image> artwork;
+    in property <string> image-status;
+    in property <string> error;
+    in property <bool> allowed;
+    in property <bool> can-browse;
+    in property <[ControlItem]> controls;
+    in property <[ControlItem]> transport;
+    in property <[ResultItem]> results;
+    in property <[ResultItem]> groups;
+    in property <string> result-message;
+    in-out property <string> section: "player";
+    in-out property <bool> query-busy;
+    in-out property <string> query-title;
+    in-out property <[string]> browse-path;
+    in-out property <[string]> browse-titles;
+    in-out property <int> page;
+    callback action(string, string);
+    callback navigate(string, string, string);
+    callback submit(string, [InputItem]);
+    callback virtual-key(string);
+    callback editing(bool);
+    callback close();
+    callback activity();
+    private property <bool> wide: root.width > root.height;
+    private property <bool> compact-player: root.wide ? root.height < 700px : root.height < 1120px || root.width < 640px;
+    private property <bool> ultra-compact-player: root.wide ? root.height < 480px : root.height < 700px;
+    private property <length> margin: root.wide ? 40px : 32px;
+    private property <length> content-gap: root.wide ? 24px : 32px;
+    private property <length> viewport-height: root.height - (root.margin + 64px + root.content-gap) - root.margin - 88px;
+    private property <length> info-height: root.ultra-compact-player && root.wide ? 280px : root.compact-player ? 344px : 432px;
+    private property <length> visible-info-height: root.ultra-compact-player ? (root.wide ? 144px : 208px) : root.info-height;
+    private property <length> cover-gap: root.compact-player ? 16px : 24px;
+    private property <length> cover-size: root.wide
+        ? min(520px, root.width * 0.40625, max(120px, root.viewport-height - 24px))
+        : min(560px, root.width - (root.compact-player ? 64px : 96px),
+            max(132px, root.viewport-height - 12px - root.cover-gap - root.visible-info-height));
+    private property <length> info-width: root.wide ? root.width - 2 * root.margin - root.cover-size - 64px : min(640px, root.width - 2 * root.margin);
+    private property <length> content-min: root.wide ? max(root.viewport-height, root.cover-size + 24px, root.info-height)
+        : root.cover-size + 12px + root.cover-gap + root.info-height;
+    private property <bool> empty-playback: root.title == ""
+        && root.data.state != "playing" && root.data.state != "paused" && root.data.state != "buffering";
+    private property <bool> keyboard: false;
+    private property <string> search-text;
+    private property <bool> queue-menu: false;
+    private property <ResultItem> queue-item;
+    private property <bool> query-expired: false;
+    changed query-busy => { if root.query-busy { root.query-expired = false; } }
+    Timer {
+        interval: 130000ms; running: root.query-busy;
+        triggered => { root.query-busy = false; root.query-expired = true; }
+    }
+    background: Palette.page;
+    pure function clock(seconds: float) -> string {
+        return Math.floor(max(0, seconds) / 60) + ":" + (Math.mod(Math.floor(max(0, seconds)), 60) < 10 ? "0" : "") + Math.mod(Math.floor(max(0, seconds)), 60);
+    }
+    function send(control: ControlItem, value: string) {
+        if control.key != "" && control.enabled && root.allowed { root.action(control.key, value); }
+    }
+    function open-section(value: string) { root.activity(); root.section = value; root.keyboard = false; root.editing(false); }
+    Rectangle {
+        x: root.margin; y: root.margin; width: root.width - 2 * root.margin; height: 64px;
+        PlayerButton {
+            x: 0px; y: 0px;
+            width: 64px; height: 64px;
+            icon: @image-url("../../../assets/icons/chevron-left.svg");
+            label: root.german ? "Zurück" : "Back";
+            clicked => {
+                if root.section == "player" { root.close(); }
+                else { root.open-section("player"); }
+            }
+        }
+        VerticalLayout {
+            x: 80px; y: 0px; height: parent.height; width: parent.width - 160px; alignment: center; spacing: 4px;
+            Text { text: root.name; font-size: 26px; font-weight: 600; color: Palette.text; horizontal-alignment: center; overflow: elide; }
+            Text { text: root.data.source; font-size: 18px; color: Palette.muted; horizontal-alignment: center; overflow: elide; }
+        }
+        PlayerButton {
+            x: parent.width - 64px; y: 0px; width: 64px; height: 64px;
+            icon: Icons.control("more");
+            label: root.german ? "Weitere Funktionen" : "More controls";
+            clicked => { root.open-section("more"); }
+        }
+    }
+    if root.section == "player": Flickable {
+        x: root.margin; y: root.margin + 64px + root.content-gap;
+        width: root.width - 2 * root.margin;
+        height: root.height - self.y - root.margin - 82px;
+        content-width: self.width; content-height: max(self.height, root.content-min);
+        Rectangle {
+            x: root.wide ? 0px : (parent.width - root.cover-size) / 2;
+            y: root.wide ? max(0px, (root.viewport-height - root.cover-size) / 2) : 12px;
+            width: root.cover-size; height: self.width; border-radius: 20px;
+            background: Palette.surface-alt; clip: true;
+            if root.artwork.width > 0: Image { source: root.artwork; width: parent.width; height: parent.height; image-fit: contain; }
+            if root.artwork.width == 0: Image {
+                source: @image-url("../../../assets/icons/speaker.svg");
+                width: 80px; height: 80px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                colorize: Palette.icon;
+            }
+            if root.artwork.width == 0 && root.image-status != "": Text {
+                x: 24px; y: parent.height - 80px; width: parent.width - 48px;
+                text: root.image-status; color: Palette.muted; font-size: 18px;
+                horizontal-alignment: center; wrap: word-wrap;
+            }
+            // The software renderer clips children rectangularly; these corner masks keep
+            // the approved cover radius identical on macOS and the panel.
+            for corner in 4: Image {
+                source: corner == 0 ? @image-url("../../../assets/icons/artwork-corner.svg")
+                    : corner == 1 ? @image-url("../../../assets/icons/artwork-corner-tr.svg")
+                    : corner == 2 ? @image-url("../../../assets/icons/artwork-corner-br.svg")
+                    : @image-url("../../../assets/icons/artwork-corner-bl.svg");
+                width: 20px; height: 20px;
+                x: corner == 1 || corner == 2 ? parent.width - 20px : 0px;
+                y: corner >= 2 ? parent.height - 20px : 0px;
+                colorize: Palette.page;
+            }
+        }
+        info := Rectangle {
+            x: root.wide ? root.cover-size + 64px : (parent.width - root.info-width) / 2;
+            y: root.wide ? max(0px, (root.viewport-height - self.height) / 2) : 12px + root.cover-size + root.cover-gap;
+            width: root.info-width; height: root.info-height;
+            Rectangle {
+                x: 0px; y: 0px; width: parent.width; height: root.ultra-compact-player && root.wide ? 40px : root.compact-player ? 96px : 168px; clip: true;
+                if !(root.ultra-compact-player && root.wide): Text { x: 0px; y: 0px; width: parent.width; height: 24px; text: root.data.status; font-size: root.compact-player ? 16px : 18px; color: Palette.accent; overflow: elide; }
+                track-title := Text {
+                    x: 0px; y: root.ultra-compact-player && root.wide ? 0px : 32px; width: parent.width;
+                    height: root.ultra-compact-player && root.wide ? 40px : root.compact-player ? 36px : min(self.preferred-height, root.wide ? 92px : 84px);
+                    text: root.title != "" ? root.title : root.empty-playback
+                        ? (root.german ? "Keine Wiedergabe" : "Nothing playing")
+                        : (root.german ? "Keine Titelinformation" : "No track information");
+                    font-size: root.compact-player ? 30px : root.wide ? 42px : 38px; font-weight: 600; color: Palette.text;
+                    wrap: word-wrap; overflow: elide;
+                }
+                if !(root.ultra-compact-player && root.wide) && root.artist != "": Text { x: 0px; y: track-title.y + track-title.height + (root.compact-player ? 2px : 8px); width: parent.width; height: root.compact-player ? 26px : 36px; text: root.artist; font-size: root.compact-player ? 20px : root.wide ? 28px : 26px; color: Palette.muted; overflow: elide; }
+                if !root.compact-player && root.album != "": Text { x: 0px; y: track-title.y + track-title.height + (root.artist != "" ? 52px : 8px); width: parent.width; height: 28px; text: root.album; font-size: 20px; color: Palette.muted; overflow: elide; }
+            }
+            if root.data.duration > 0 && root.data.position-known: Rectangle {
+                x: 0px; y: root.ultra-compact-player && root.wide ? 152px : root.compact-player ? 216px : 176px; height: 64px; width: parent.width;
+                seek := PlayerSlider {
+                    x: 0px; y: 0px;
+                    width: parent.width; value: root.position; maximum: root.data.duration;
+                    enabled: root.data.can-seek && root.allowed;
+                    label: root.german ? "Wiedergabeposition" : "Playback position";
+                    committed(value) => { root.action("media_seek", value); }
+                }
+                Text { x: 0px; y: 48px; text: root.clock(seek.shown); font-size: 18px; color: Palette.muted; }
+                Text { x: 0px; y: 48px; width: parent.width; text: "−" + root.clock(root.data.duration - seek.shown); horizontal-alignment: right; font-size: 18px; color: Palette.muted; }
+            }
+            if !root.empty-playback: Rectangle {
+                y: root.ultra-compact-player && root.wide ? 40px : root.compact-player ? 104px : 256px; height: 104px; width: min(456px, parent.width); x: (parent.width - self.width) / 2;
+                PlayerButton {
+                    x: 0px; y: 24px; visible: parent.width >= 440px && root.data.shuffle.key != "";
+                    icon: Icons.control("shuffle"); label: root.data.shuffle.label;
+                    surface: true;
+                    selected: root.data.shuffle.value == "true";
+                    enabled: root.allowed && root.data.shuffle.enabled;
+                    clicked => { root.send(root.data.shuffle, root.data.shuffle.value == "true" ? "false" : "true"); }
+                }
+                PlayerButton {
+                    x: (parent.width - 104px) / 2 - 88px; y: 20px; width: 64px; height: 64px;
+                    visible: root.data.previous.key != ""; icon: Icons.control("previous"); icon-size: 32px;
+                    surface: true;
+                    label: root.data.previous.label; enabled: root.allowed && root.data.previous.enabled;
+                    clicked => { root.send(root.data.previous, "null"); }
+                }
+                PlayerButton {
+                    x: (parent.width - self.width) / 2; y: 0px; primary: true;
+                    visible: root.data.primary.key != ""; icon: Icons.control(root.data.primary.icon-key);
+                    label: root.data.primary.label; enabled: root.allowed && root.data.primary.enabled;
+                    clicked => { root.send(root.data.primary, "null"); }
+                }
+                PlayerButton {
+                    x: (parent.width + 104px) / 2 + 24px; y: 20px; width: 64px; height: 64px;
+                    visible: root.data.next.key != ""; icon: Icons.control("next"); icon-size: 32px;
+                    surface: true;
+                    label: root.data.next.label; enabled: root.allowed && root.data.next.enabled;
+                    clicked => { root.send(root.data.next, "null"); }
+                }
+                PlayerButton {
+                    x: parent.width - 56px; y: 24px; visible: parent.width >= 440px && root.data.repeat.key != "";
+                    icon: Icons.control("repeat"); label: root.data.repeat.label + " · " + root.data.repeat.value;
+                    surface: true;
+                    selected: root.data.repeat.value == "all" || root.data.repeat.value == "one";
+                    enabled: root.allowed && root.data.repeat.enabled;
+                    clicked => { root.send(root.data.repeat, root.data.repeat.value == "off" ? "all" : root.data.repeat.value == "all" ? "one" : "off"); }
+                    if root.data.repeat.value == "one": Text { text: "1"; x: 40px; y: 2px; color: Palette.page; font-size: 16px; }
+                }
+            }
+            if root.empty-playback: HorizontalLayout {
+                x: 0px; y: root.ultra-compact-player && root.wide ? 40px : root.compact-player ? 104px : 256px; width: parent.width; height: 64px; spacing: 16px;
+                if root.data.primary.key != "": ActionButton {
+                    height: parent.height; primary: true;
+                    label: root.data.primary.label; icon: Icons.control(root.data.primary.icon-key);
+                    enabled: root.allowed && root.data.primary.enabled;
+                    clicked => { root.send(root.data.primary, "null"); }
+                }
+                if root.can-browse || root.data.can-search: ActionButton {
+                    height: parent.height;
+                    label: root.german ? "Mediathek öffnen" : "Open library";
+                    icon: Icons.control("browse"); enabled: root.allowed;
+                    clicked => {
+                        root.open-section("library");
+                        if root.can-browse && root.results.length == 0 { root.navigate("library_root", "{}", ""); }
+                    }
+                }
+            }
+            if !root.empty-playback: Rectangle {
+                x: 0px; y: root.ultra-compact-player && root.wide ? 230px : root.compact-player ? 294px : 382px; width: parent.width; height: 56px;
+                PlayerButton {
+                    x: 0px; y: 0px;
+                    visible: root.data.mute.key != ""; surface: true;
+                    selected: root.data.mute.value == "true";
+                    icon: Icons.control(root.data.mute.value == "true" ? "mute" : "volume");
+                    label: root.data.mute.value == "true" ? (root.german ? "Stummschaltung aufheben" : "Unmute") : root.data.mute.label;
+                    enabled: root.allowed && root.data.mute.enabled;
+                    clicked => { root.send(root.data.mute, root.data.mute.value == "true" ? "false" : "true"); }
+                }
+                volume-slider := PlayerSlider {
+                    visible: root.data.volume.key != "";
+                    x: 72px; y: 0px; width: parent.width - 144px;
+                    value: root.data.volume.value.to-float(); known: root.data.volume.value != "";
+                    enabled: root.allowed && root.data.volume.enabled;
+                    label: root.german ? "Lautstärke" : "Volume";
+                    committed(value) => { root.send(root.data.volume, value); }
+                }
+                if root.data.volume.key != "": Text {
+                    x: parent.width - 56px; y: 0px; width: 56px; height: parent.height;
+                    text: root.data.volume.value == "" ? "—" : Math.round(volume-slider.shown) + " %";
+                    color: Palette.text; font-size: 20px; horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+        }
+    }
+    if root.section == "player": HorizontalLayout {
+        x: root.margin; y: root.height - root.margin - self.height;
+        width: root.width - 2 * root.margin; height: root.wide ? 56px : 64px; spacing: 16px;
+        PlayerFooterButton {
+            height: parent.height;
+            label: root.german ? "Mediathek" : "Library"; icon: Icons.control("browse");
+            enabled: root.allowed && (root.can-browse || root.data.can-search);
+            clicked => { root.open-section("library"); if root.can-browse && root.results.length == 0 { root.navigate("library_root", "{}", ""); } }
+        }
+        PlayerFooterButton {
+            height: parent.height;
+            label: root.german ? "Quelle" : "Source"; icon: Icons.control("source"); enabled: root.data.can-source;
+            clicked => { root.open-section("source"); }
+        }
+        PlayerFooterButton {
+            height: parent.height;
+            label: root.german ? "Räume" : "Rooms"; icon: Icons.control("group"); enabled: root.data.can-group;
+            clicked => { root.open-section("group"); }
+        }
+    }
+    if root.section != "player": Rectangle {
+        x: root.margin; y: root.margin + 88px; width: root.width - 2 * root.margin;
+        height: root.height - self.y - root.margin - 104px - (root.keyboard ? 260px : 0px);
+        Flickable {
+            width: parent.width; height: parent.height;
+            content-width: self.width; content-height: body.preferred-height;
+            body := VerticalLayout {
+                width: parent.width; spacing: 16px;
+                if root.section != "library": Text { text: root.section == "source" ? (root.german ? "Quelle" : "Source") : root.section == "group" ? (root.german ? "Räume" : "Rooms") : (root.german ? "Weitere Funktionen" : "More controls"); color: Palette.text; font-size: 32px; font-weight: 600; }
+                if root.section == "library": HorizontalLayout {
+                    height: 56px; spacing: 16px;
+                    Text { text: root.german ? "Mediathek" : "Library"; color: Palette.text; font-size: 32px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                    PlayerButton { surface: true; icon: @image-url("../../../assets/icons/chevron-left.svg"); label: root.german ? "Eine Ebene zurück" : "Up one level"; enabled: !root.query-busy && root.browse-path.length > 1; clicked => { root.navigate("library_back", "", ""); } }
+                    PlayerButton { surface: true; icon: @image-url("../../../assets/icons/home-outline.svg"); label: root.german ? "Start der Mediathek" : "Library home"; enabled: root.can-browse && !root.query-busy; clicked => { root.navigate("library_root", "{}", ""); } }
+                }
+                if root.section == "library" && root.data.can-search: HorizontalLayout {
+                    spacing: 16px;
+                    Rectangle {
+                        height: 60px; background: Palette.surface-alt; border-radius: 14px;
+                        if root.search-text == "": Text {
+                            x: 16px; y: 0px; width: parent.width - 32px; height: parent.height;
+                            text: root.german ? "Musik, Alben, Sender suchen" : "Search music, albums, stations";
+                            font-size: 22px; color: Palette.placeholder; vertical-alignment: center; overflow: elide;
+                        }
+                        search := TextInput {
+                            x: 16px; width: parent.width - 32px; height: parent.height;
+                            text <=> root.search-text; font-size: 22px; color: Palette.text; single-line: true;
+                            accessible-label: root.german ? "Mediathek durchsuchen" : "Search library";
+                            changed has-focus => { if self.has-focus { root.keyboard = true; } }
+                            accepted => { if root.search-text != "" { root.navigate("media_search", root.search-text, root.search-text); root.keyboard = false; } }
+                        }
+                    }
+                    ActionButton { width: 140px; label: root.german ? "Suchen" : "Search"; icon: Icons.control("search"); enabled: !root.query-busy && root.search-text != ""; clicked => { root.navigate("media_search", root.search-text, root.search-text); root.keyboard = false; } }
+                }
+                if root.section == "library" && root.query-title != "": Text { text: root.query-title; color: Palette.muted; font-size: 22px; wrap: word-wrap; }
+                if root.query-busy: Text { text: root.german ? "Medien werden geladen …" : "Loading media…"; color: Palette.muted; font-size: 22px; }
+                if root.query-expired: Text { text: root.german ? "Keine Antwort erhalten. Bitte erneut versuchen." : "No response. Please try again."; color: Palette.error; font-size: 22px; wrap: word-wrap; }
+                if root.section == "library" && !root.query-busy: Text { text: root.result-message; color: Palette.muted; font-size: 20px; wrap: word-wrap; }
+                if root.section == "library" && !root.query-busy: Rectangle {
+                    private property <int> columns: root.wide ? 3 : root.width < 600px ? 1 : 2;
+                    private property <length> card-width: (self.width - (self.columns - 1) * 20px) / self.columns;
+                    private property <length> art-height: min(root.wide ? 200px : 240px, self.card-width);
+                    height: Math.ceil(min(6, max(0, root.results.length - root.page * 6)) / self.columns) * (self.art-height + 120px);
+                    for offset in min(6, max(0, root.results.length - root.page * 6)): Rectangle {
+                        private property <ResultItem> item: root.results[root.page * 6 + offset];
+                        accessible-role: button; accessible-label: item.title;
+                        accessible-enabled: root.allowed && item.action != "";
+                        accessible-action-default => { if root.allowed && item.action != "" { if item.action == "media_browse" { root.navigate(item.action, item.argument, item.title); } else { root.action(item.action, item.argument); } } }
+                        x: Math.mod(offset, parent.columns) * (parent.card-width + 20px);
+                        y: Math.floor(offset / parent.columns) * (parent.art-height + 120px);
+                        width: parent.card-width; height: parent.art-height + 100px;
+                        border-radius: 14px; background: Palette.surface-alt; clip: true;
+                        Rectangle {
+                            x: 0px; y: 0px; height: parent.height - 100px; width: parent.width; background: Palette.surface;
+                            if item.thumbnail.width > 0: Image { source: item.thumbnail; width: parent.width; height: parent.height; image-fit: contain; }
+                            if item.thumbnail.width == 0: Image { source: Icons.control(item.action == "media_browse" ? "browse" : "play"); width: 64px; height: 64px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; colorize: Palette.icon; }
+                            TouchArea { enabled: root.allowed && item.action != ""; clicked => { if item.action == "media_browse" { root.navigate(item.action, item.argument, item.title); } else { root.action(item.action, item.argument); } } }
+                        }
+                        HorizontalLayout {
+                            y: parent.height - 100px; height: 100px;
+                            padding: 12px; spacing: 8px;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                VerticalLayout { alignment: center; spacing: 6px;
+                                    Text { text: item.title; color: Palette.text; font-size: 24px; overflow: elide; }
+                                    Text { text: item.subtitle; color: Palette.muted; font-size: 18px; overflow: elide; }
+                                }
+                                TouchArea { enabled: root.allowed && item.action != ""; clicked => { if item.action == "media_browse" { root.navigate(item.action, item.argument, item.title); } else { root.action(item.action, item.argument); } } }
+                            }
+                            if item.secondary-action != "": PlayerButton {
+                                icon: Icons.control("play"); surface: true; enabled: root.allowed;
+                                label: root.german ? "Wiedergeben" : "Play";
+                                clicked => { root.action(item.secondary-action, item.secondary-argument); }
+                            }
+                            if root.data.can-enqueue && (item.action == "media_play_item" || item.secondary-action == "media_play_item"): PlayerButton {
+                                icon: Icons.control("more"); surface: true; enabled: root.allowed;
+                                label: root.german ? "Warteschlangenoptionen" : "Queue options";
+                                clicked => { root.queue-item = item; root.queue-menu = true; }
+                            }
+                        }
+                    }
+                }
+                if root.section == "library" && root.results.length > 6 && !root.query-busy: HorizontalLayout {
+                    spacing: 16px;
+                    ActionButton { label: root.german ? "Vorherige Seite" : "Previous page"; enabled: root.page > 0; clicked => { root.page -= 1; } }
+                    Text { text: (root.page + 1) + " / " + Math.ceil(root.results.length / 6); color: Palette.muted; font-size: 20px; vertical-alignment: center; }
+                    ActionButton { label: root.german ? "Nächste Seite" : "Next page"; enabled: (root.page + 1) * 6 < root.results.length; clicked => { root.page += 1; } }
+                }
+                if root.section != "library": VerticalLayout {
+                    spacing: 0px;
+                    if root.section == "group": VerticalLayout {
+                        spacing: 12px;
+                        Text { text: root.german ? "Player zur Gruppe hinzufügen. HA prüft die Kompatibilität." : "Add players to the group. HA checks compatibility."; color: Palette.muted; font-size: 20px; wrap: word-wrap; }
+                        for item in root.groups: ActionButton {
+                            height: 72px; label: item.title + " · " + item.subtitle; icon: Icons.control("group");
+                            enabled: root.allowed && item.action != "";
+                            clicked => { root.action(item.action, item.argument); }
+                        }
+                        if root.groups.length == 0: Text { text: root.german ? "Keine weiteren Player verfügbar" : "No other players available"; color: Palette.muted; font-size: 22px; }
+                    }
+                    for control in root.controls: Rectangle {
+                      height: show ? card.preferred-height + 16px : 0px;
+                      private property <bool> show: root.section == "source" ? control.key == "media_source"
+                            : root.section == "group" ? control.key == "media_unjoin"
+                            : control.key != "media_source" && control.key != "media_join" && control.key != "media_unjoin" && control.key != "media_volume" && control.key != "media_mute" && control.key != "media_browse" && (root.info-width < 440px || (control.key != "media_shuffle" && control.key != "media_repeat")) && control.key != "media_search";
+                      card := EntityControlCard {
+                        y: 8px; height: self.preferred-height;
+                        visible: parent.show;
+                        item: control; german: root.german; allow-actions: root.allowed;
+                        action(key, value) => { root.action(key, value); }
+                        submit(key, fields) => { root.submit(key, fields); }
+                        virtual-key(key) => { root.virtual-key(key); }
+                        editing-changed(value) => { root.editing(value); }
+                      }
+                    }
+                    if root.section == "more": VerticalLayout {
+                        spacing: 0px;
+                        for control in root.transport: Rectangle {
+                          private property <bool> show: control.key == "media_stop" || control.key == "media_power_off";
+                          height: show ? extra-card.preferred-height + 16px : 0px;
+                          extra-card := EntityControlCard {
+                            y: 8px; height: self.preferred-height; visible: parent.show;
+                            item: control; german: root.german; allow-actions: root.allowed;
+                            action(key, value) => { root.action(key, value); }
+                          }
+                        }
+                    }
+                }
+                if root.error != "": Text { text: root.error; color: Palette.error; font-size: 22px; wrap: word-wrap; }
+            }
+        }
+    }
+    if root.section != "player": Rectangle {
+        x: root.margin; y: root.height - root.margin - 88px; width: root.width - 2 * root.margin;
+        height: 88px; background: Palette.surface-alt; border-radius: 16px;
+        Image { source: root.artwork; image-fit: contain; x: 12px; y: 12px; width: 64px; height: 64px; }
+        Text { x: 92px; width: parent.width - 260px; height: parent.height; text: root.title == "" ? root.data.status : root.title; color: Palette.text; font-size: 24px; vertical-alignment: center; overflow: elide; }
+        PlayerButton { x: parent.width - 152px; y: 16px; icon: Icons.control(root.data.primary.icon-key); label: root.data.primary.label; enabled: root.allowed && root.data.primary.enabled; visible: root.data.primary.key != ""; clicked => { root.send(root.data.primary, "null"); } }
+        PlayerButton { x: parent.width - 72px; y: 16px; icon: Icons.control("expand"); label: root.german ? "Player öffnen" : "Open player"; clicked => { root.open-section("player"); } }
+    }
+    if root.keyboard: VirtualKeyboard { y: root.height - root.margin - 88px - self.height; width: root.width; german: root.german; key-pressed(value) => { root.virtual-key(value); } }
+    if root.queue-menu: Rectangle {
+        background: #00000066;
+        TouchArea { clicked => { root.queue-menu = false; } }
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: min(520px, parent.width - 64px); height: min(480px, parent.height - 32px);
+            background: Palette.surface; border-radius: 20px;
+            Flickable {
+              width: parent.width; height: parent.height;
+              content-width: self.width; content-height: queue-body.preferred-height;
+              queue-body := VerticalLayout {
+                width: parent.width;
+                padding: 24px; spacing: 16px;
+                Text { text: root.queue-item.title; color: Palette.text; font-size: 26px; overflow: elide; }
+                for mode in ["play", "next", "add", "replace"]: ActionButton {
+                    label: mode == "play" ? (root.german ? "Jetzt wiedergeben" : "Play now") : mode == "next" ? (root.german ? "Als Nächstes" : "Play next") : mode == "add" ? (root.german ? "Zur Warteschlange hinzufügen" : "Add to queue") : (root.german ? "Warteschlange ersetzen" : "Replace queue");
+                    enabled: root.allowed;
+                    clicked => { root.navigate("enqueue", root.queue-item.secondary-action == "media_play_item" ? root.queue-item.secondary-argument : root.queue-item.argument, mode); root.queue-menu = false; }
+                }
+                ActionButton { label: root.german ? "Abbrechen" : "Cancel"; clicked => { root.queue-menu = false; } }
+              }
+            }
+        }
+    }
+    if root.section == "player" && root.error != "": Rectangle {
+        x: root.margin; y: root.height - root.margin - 140px; width: root.width - 2 * root.margin; height: 56px;
+        background: Palette.danger-surface; border-radius: 12px;
+        Text { text: root.error; color: Palette.on-danger; font-size: 20px; x: 16px; width: parent.width - 32px; height: parent.height; vertical-alignment: center; overflow: elide; }
+    }
+}
+
 export component MainWindow inherits Window {
+    in property <[NoticeItem]> notices;
+    // Adapters opt in after wiring the bounded center. Older firmware keeps its warnings.
+    in property <bool> notifications-managed: false;
+    in property <NoticeItem> notice-preview;
+    in property <bool> has-notice-preview;
+    in-out property <bool> notice-panel-open: false;
+    callback read-notice(string, string);
+    callback remove-notice(string, string);
+    private property <length> header-height: root.height < 360px ? 0px
+        : root.landscape && root.height < 640px ? 60px : root.height < 440px ? 56px : 76px;
+    in property <[ResultItem]> media-groups;
+    in-out property <int> media-page: 0;
     default-font-family: "Inter";
     in property <[TileItem]> tiles: [];
+    in property <[TileItem]> lighting-tiles: [];
+    in property <[TileItem]> climate-tiles: [];
+    in property <[TileItem]> media-tiles: [];
     in property <[TileItem]> favorites: [];
     in property <[RoomItem]> rooms: [];
     in property <int> selected-room: -1;
     in property <string> home-view: "mixed";
     in property <bool> rooms-page: false;
     in property <DetailsItem> details-data;
+    in property <EntityPresentationData> entity-presentation;
     in-out property <bool> dark-mode <=> Palette.dark;
     in-out property <string> color-scheme <=> Palette.scheme;
     in-out property <bool> increased-contrast <=> Palette.increased-contrast;
     in-out property <bool> reduced-motion <=> Palette.reduced-motion;
     in property <bool> german: false;
     in property <bool> boot-screen: true;
+    in property <string> boot-version: "0.1.0";
     in property <bool> connection-ready: false;
     in property <string> network-link: "";
     in property <bool> management-degraded: false;
@@ -1307,10 +2854,13 @@ export component MainWindow inherits Window {
     in property <bool> details-open: false;
     in property <bool> use-entity-controls: false;
     in property <[ControlItem]> entity-controls;
+    in property <[ControlItem]> advanced-controls;
     in property <[ControlItem]> transport-controls;
     in property <[ControlItem]> seek-controls;
     in property <float> media-position;
     in property <[ResultItem]> entity-results;
+    in property <[HistoryPoint]> history-points;
+    in property <string> history-caption;
     in-out property <bool> showing-results: false;
     in property <string> entity-result-message;
     in property <string> entity-error;
@@ -1321,9 +2871,21 @@ export component MainWindow inherits Window {
     in property <string> media-artist;
     in property <string> media-album;
     in property <string> media-timing;
+    in property <PlayerData> player-data;
+    in property <ClimateData> climate-data;
+    in-out property <string> room-category: "all";
+    in-out property <string> media-section: "player";
+    in-out property <bool> media-query-busy: false;
+    in-out property <int> media-query-generation: 0;
+    in-out property <string> media-query-title;
+    in-out property <[string]> media-browse-path;
+    in-out property <[string]> media-browse-titles;
     in property <image> entity-image;
     in property <string> image-status;
+    in property <bool> camera-live-supported;
+    in property <string> camera-live-mode;
     in-out property <bool> editing-controls: false;
+    in-out property <bool> show-advanced-controls: false;
     in property <bool> details-fullscreen: false;
     in property <bool> display-off: false;
     in property <bool> show-clock: false;
@@ -1333,7 +2895,6 @@ export component MainWindow inherits Window {
     private property <bool> landscape: self.width > self.height && self.width >= 900px;
     private property <bool> has-selected-room: root.selected-room >= 0 && root.selected-room < root.rooms.length;
     private property <bool> show-favorite-grid: !root.has-selected-room && !root.rooms-page && root.home-view != "rooms" && root.favorites.length > 0;
-    private property <bool> show-page-heading: !root.has-selected-room && (root.home-view != "mixed" || root.rooms-page);
     private property <bool> show-room-grid: !root.has-selected-room && root.rooms.length > 0 && (root.home-view == "rooms" || root.rooms-page || root.home-view == "mixed");
     private property <bool> show-empty-state: root.has-selected-room
         ? root.tiles.length == 0
@@ -1345,6 +2906,10 @@ export component MainWindow inherits Window {
     private property <int> tile-columns: self.width > 1080px ? 3 : self.width > 620px ? 2 : 1;
     private property <int> favorite-row-count: (root.favorites.length + root.tile-columns - 1) / root.tile-columns;
     private property <bool> indicator-phase: false;
+    changed selected-room => { root.room-category = "all"; }
+    changed lighting-tiles => { if root.room-category == "lighting" && root.lighting-tiles.length == 0 { root.room-category = "all"; } }
+    changed climate-tiles => { if root.room-category == "climate" && root.climate-tiles.length == 0 { root.room-category = "all"; } }
+    changed media-tiles => { if root.room-category == "media" && root.media-tiles.length == 0 { root.room-category = "all"; } }
 
     callback activate-entity(string);
     callback request-details(string);
@@ -1357,8 +2922,10 @@ export component MainWindow inherits Window {
     // Entity, action key (`level`, `option`, `lock`, `unlock`, `play_pause`, `next`, `previous`,
     // `trigger`, `arm_*`, `disarm`, `refresh_camera`) and its argument (a value, an option or a code).
     callback detail-action(string, string, string);
+    callback media-query(string, string, string, int);
     callback control-submit(string, string, [InputItem]);
     callback virtual-key(string);
+    callback media-navigate(string, string, string);
     callback forget-setup();
     callback toggle-language();
     // "portrait", "landscape" or "flip" (turn the screen upside down).
@@ -1386,53 +2953,48 @@ export component MainWindow inherits Window {
         triggered => { root.indicator-phase = !root.indicator-phase; }
     }
 
-    if boot-screen: Rectangle {
-        background: #0c1d27;
-        VerticalLayout {
-            alignment: center;
-            spacing: 20px;
-            Image {
-                source: @image-url("../../../assets/brand/boot.svg");
-                image-fit: contain;
-                width: min(parent.width * 0.82, parent.height * 0.74);
-                height: min(parent.width * 0.82, parent.height * 0.74);
-            }
-            HorizontalLayout {
-                alignment: center;
-                spacing: 12px;
-                Rectangle {
-                    width: 10px;
-                    height: 10px;
-                    border-radius: 5px;
-                    background: root.indicator-phase ? #75e0c2 : #2d7f76;
-                }
-                Text {
-                    text: root.connection-text == ""
-                        ? (root.german ? "Njörun startet" : "Starting Njörun")
-                        : root.connection-text;
-                    color: #a8c4c7;
-                    font-size: 15px;
-                    vertical-alignment: center;
-                }
-            }
-        }
+    if root.boot-screen: BootScreen {
+        width: parent.width;
+        height: parent.height;
+        version: root.boot-version;
+        german: root.german;
+        status-override: root.connection-text;
     }
-    if !boot-screen && root.pairing-stage == "": VerticalLayout {
+    if !boot-screen && root.pairing-stage == "" && !(root.details-open && (root.details-data.control == "media" || root.details-data.control == "climate") && root.use-entity-controls): VerticalLayout {
         spacing: 0px;
         padding: landscape ? 24px : 20px;
         padding-top: 0px;
 
         if root.height >= 360px: HorizontalLayout {
-            height: root.height < 440px ? 56px : 76px;
+            height: root.header-height;
             spacing: 12px;
             if root.width >= 420px: Text {
-                text: root.german ? "Zuhause" : "Home";
+                text: root.has-selected-room ? root.rooms[root.selected-room].name
+                    : root.rooms-page || root.home-view == "rooms" || (root.home-view == "mixed" && root.favorites.length == 0) ? (root.german ? "Räume" : "Rooms")
+                    : root.home-view == "favorites" || (root.home-view == "mixed" && root.rooms.length == 0) ? (root.german ? "Favoriten" : "Favorites")
+                    : (root.german ? "Zuhause" : "Home");
+                min-width: 0px;
+                horizontal-stretch: 1;
+                overflow: elide;
                 font-size: 24px;
                 font-weight: 600;
                 color: Palette.text;
                 vertical-alignment: center;
             }
-            Rectangle { horizontal-stretch: 1; }
+            if root.width < 420px: Rectangle { horizontal-stretch: 1; }
+            if (root.rooms-page && !root.has-selected-room) || (root.has-selected-room && !landscape && root.height < 440px): HomeButton {
+                width: 56px; german: root.german; dark-mode: root.dark-mode;
+                chosen => { root.go-home(); }
+            }
+            if root.home-view == "favorites" && !root.rooms-page && !root.has-selected-room: NavigationButton {
+                label: root.german ? "Räume" : "Rooms";
+                chosen => { root.show-rooms(); }
+            }
+            if root.notices.length > 0: NotificationIndicator {
+                count: root.notices.length; german: root.german;
+                urgent: root.notice-preview.severity == "alarm" || root.notice-preview.severity == "error";
+                clicked => { root.notice-panel-open = true; root.inspect-status = false; root.activity(); }
+            }
             if root.network-link != "" && root.width >= 600px: Rectangle {
                 width: 28px;
                 accessible-role: image;
@@ -1480,16 +3042,15 @@ export component MainWindow inherits Window {
             }
         }
 
-        if root.omitted-entities > 0: Text {
+        if !root.notifications-managed && root.omitted-entities > 0: Text {
             text: root.german ? root.omitted-entities + " Entitäten nicht angezeigt. Auswahl in Home Assistant eingrenzen."
                 : root.omitted-entities + " entities not shown. Refine the selection in Home Assistant.";
             color: Palette.warning; font-size: 18px; wrap: word-wrap;
         }
-        if !root.connection-ready || root.management-degraded: Text {
+        if !root.notifications-managed && (!root.connection-ready || root.management-degraded) && root.connection-text != "": StatusMarquee {
+            height: 30px;
             text: root.connection-text;
-            color: Palette.warning;
-            font-size: 18px;
-            wrap: word-wrap;
+            text-color: Palette.warning;
         }
 
         if landscape: HorizontalLayout {
@@ -1543,49 +3104,15 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 horizontal-stretch: 1;
                 max-width: root.width;
-                spacing: 14px;
-                if root.has-selected-room: HorizontalLayout {
-                    height: 58px;
-                    Text {
-                        text: root.rooms[root.selected-room].name;
-                        color: Palette.text;
-                        font-size: 32px;
-                        font-weight: 650;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    if root.rooms-page: NavigationButton {
-                        label: root.german ? "‹ Räume" : "‹ Rooms";
-                        dark-mode: root.dark-mode;
-                        chosen => { root.room-selected(-1); }
-                    }
+                spacing: root.height < 640px ? 12px : 14px;
+                if root.has-selected-room: RoomCategoryBar {
+                    german: root.german;
+                    has-lighting: root.lighting-tiles.length > 0;
+                    has-climate: root.climate-tiles.length > 0;
+                    has-media: root.media-tiles.length > 0;
+                    selected <=> root.room-category;
                 }
-                if root.show-page-heading: HorizontalLayout {
-                    height: 58px;
-                    if root.rooms-page: HomeButton {
-                        german: root.german;
-                        dark-mode: root.dark-mode;
-                        chosen => { root.go-home(); }
-                    }
-                    Text {
-                        text: root.home-view == "favorites" && !root.rooms-page
-                            ? (root.german ? "Favoriten" : "Favorites")
-                            : (root.german ? "Räume" : "Rooms");
-                        color: Palette.text;
-                        font-size: 32px;
-                        font-weight: 650;
-                        vertical-alignment: center;
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    if root.home-view == "favorites" && !root.rooms-page: NavigationButton {
-                        label: root.german ? "Räume" : "Rooms";
-                        dark-mode: root.dark-mode;
-                        chosen => { root.show-rooms(); }
-                    }
-
-                }
-                if root.home-view == "mixed" && root.show-favorite-grid: Text {
+                if root.home-view == "mixed" && root.show-favorite-grid && root.show-room-grid: Text {
                     text: root.german ? "Favoriten" : "Favorites";
                     height: 28px;
                     color: Palette.subtle;
@@ -1606,13 +3133,14 @@ export component MainWindow inherits Window {
                         : (root.german ? "Füge in Home Assistant unterstützte Lichter, Schalter, Szenen oder Sensoren zu einem Bereich hinzu." : "Add supported lights, switches, scenes or sensors to an area in Home Assistant.");
                 }
                 if root.has-selected-room: EntityGrid {
-                    context: root.selected-room;
-                    items: root.tiles;
+                    context: root.selected-room * 4 + (root.room-category == "lighting" ? 1 : root.room-category == "climate" ? 2 : root.room-category == "media" ? 3 : 0);
+                    items: root.room-category == "lighting" ? root.lighting-tiles : root.room-category == "climate" ? root.climate-tiles : root.room-category == "media" ? root.media-tiles : root.tiles;
                     gap: 14px;
                     dark-mode: root.dark-mode;
                     german: root.german;
                     activate(id) => { root.activate-entity(id); }
                     request-details(id) => { root.request-details(id); }
+                    adjust-temperature(id, value) => { root.detail-action(id, "entity:set_temperature", "{\"temperature\":" + value + "}"); }
                     activity => { root.activity(); }
                 }
                 if root.show-favorite-grid: EntityGrid {
@@ -1620,12 +3148,12 @@ export component MainWindow inherits Window {
                     gap: 14px;
                     dark-mode: root.dark-mode;
                     german: root.german;
-                    max-height: root.home-view == "mixed" ? min(root.height * 0.42, root.favorite-row-count * 142px) : root.height;
+                    max-height: root.home-view == "mixed" && root.show-room-grid ? min(root.height * 0.42, root.favorite-row-count * 142px) : root.height;
                     activate(id) => { root.activate-entity(id); }
                     request-details(id) => { root.request-details(id); }
                     activity => { root.activity(); }
                 }
-                if root.home-view == "mixed" && root.show-room-grid: Text {
+                if root.home-view == "mixed" && root.show-room-grid && root.show-favorite-grid: Text {
                     height: 28px;
                     text: root.german ? "Räume" : "Rooms";
                     color: Palette.subtle;
@@ -1673,53 +3201,14 @@ export component MainWindow inherits Window {
                     }
                 }
             }
-            if root.has-selected-room: HorizontalLayout {
-                height: root.height < 440px ? 56px : 48px;
-                if root.height < 440px: HomeButton {
-                    width: 56px;
-                    german: root.german;
-                    chosen => { root.go-home(); }
-                }
-                Text {
-                    text: root.rooms[root.selected-room].name;
-                    color: Palette.text;
-                    font-size: 30px;
-                    font-weight: 650;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-                Rectangle { horizontal-stretch: 1; }
-                if root.rooms-page: NavigationButton {
-                    label: root.german ? "‹ Räume" : "‹ Rooms";
-                    dark-mode: root.dark-mode;
-                    chosen => { root.room-selected(-1); }
-                }
+            if root.has-selected-room: RoomCategoryBar {
+                german: root.german;
+                has-lighting: root.lighting-tiles.length > 0;
+                has-climate: root.climate-tiles.length > 0;
+                has-media: root.media-tiles.length > 0;
+                selected <=> root.room-category;
             }
-            if root.show-page-heading: HorizontalLayout {
-                height: root.rooms-page ? 58px : 48px;
-                if root.rooms-page: HomeButton {
-                    german: root.german;
-                    dark-mode: root.dark-mode;
-                    chosen => { root.go-home(); }
-                }
-                Text {
-                    text: root.home-view == "favorites" && !root.rooms-page
-                        ? (root.german ? "Favoriten" : "Favorites")
-                        : (root.german ? "Räume" : "Rooms");
-                    color: Palette.text;
-                    font-size: 30px;
-                    font-weight: 650;
-                    vertical-alignment: center;
-                }
-                Rectangle { horizontal-stretch: 1; }
-                if root.home-view == "favorites" && !root.rooms-page: NavigationButton {
-                    label: root.german ? "Räume" : "Rooms";
-                    dark-mode: root.dark-mode;
-                    chosen => { root.show-rooms(); }
-                }
-
-            }
-            if root.home-view == "mixed" && root.show-favorite-grid: Text {
+            if root.home-view == "mixed" && root.show-favorite-grid && root.show-room-grid: Text {
                 text: root.german ? "Favoriten" : "Favorites";
                 height: 28px;
                 color: Palette.subtle;
@@ -1740,13 +3229,14 @@ export component MainWindow inherits Window {
                     : (root.german ? "Füge in Home Assistant unterstützte Lichter, Schalter, Szenen oder Sensoren zu einem Bereich hinzu." : "Add supported lights, switches, scenes or sensors to an area in Home Assistant.");
             }
             if root.has-selected-room: EntityGrid {
-                context: root.selected-room;
-                items: root.tiles;
+                context: root.selected-room * 4 + (root.room-category == "lighting" ? 1 : root.room-category == "climate" ? 2 : root.room-category == "media" ? 3 : 0);
+                items: root.room-category == "lighting" ? root.lighting-tiles : root.room-category == "climate" ? root.climate-tiles : root.room-category == "media" ? root.media-tiles : root.tiles;
                 gap: 14px;
                 dark-mode: root.dark-mode;
                 german: root.german;
                 activate(id) => { root.activate-entity(id); }
                 request-details(id) => { root.request-details(id); }
+                adjust-temperature(id, value) => { root.detail-action(id, "entity:set_temperature", "{\"temperature\":" + value + "}"); }
                 activity => { root.activity(); }
             }
             if root.show-favorite-grid: EntityGrid {
@@ -1754,12 +3244,12 @@ export component MainWindow inherits Window {
                 gap: 14px;
                 dark-mode: root.dark-mode;
                 german: root.german;
-                max-height: root.home-view == "mixed" ? min(root.height * 0.42, root.favorite-row-count * 140px) : root.height;
+                max-height: root.home-view == "mixed" && root.show-room-grid ? min(root.height * 0.42, root.favorite-row-count * 140px) : root.height;
                 activate(id) => { root.activate-entity(id); }
                 request-details(id) => { root.request-details(id); }
                 activity => { root.activity(); }
             }
-            if root.home-view == "mixed" && root.show-room-grid: Text {
+            if root.home-view == "mixed" && root.show-room-grid && root.show-favorite-grid: Text {
                 height: 28px;
                 text: root.german ? "Räume" : "Rooms";
                 color: Palette.subtle;
@@ -1778,7 +3268,52 @@ export component MainWindow inherits Window {
         }
     }
 
-    if details-open: Rectangle {
+    if details-open && root.details-data.control == "climate" && root.use-entity-controls: ClimatePanel {
+        width: root.width; height: root.height;
+        german: root.german;
+        name: root.details-data.name;
+        room-name: root.has-selected-room ? root.rooms[root.selected-room].name : "";
+        data: root.climate-data;
+        controls: root.entity-controls;
+        allowed: root.controls-available;
+        error: root.entity-error;
+        close => { root.dismiss-details(); }
+        action(key, value) => { root.activity(); root.detail-action(root.details-data.entity-id, "entity:" + key, value); }
+        submit(key, fields) => { root.control-submit(root.details-data.entity-id, key, fields); }
+        virtual-key(key) => { root.virtual-key(key); }
+        activity => { root.activity(); }
+        editing(value) => { root.editing-controls = value; }
+    }
+
+    if details-open && root.details-data.control == "media" && root.use-entity-controls: MediaPlayer {
+        width: root.width; height: root.height;
+        german: root.german;
+        name: root.details-data.name;
+        title: root.media-title; artist: root.media-artist; album: root.media-album;
+        data: root.player-data; position: root.media-position;
+        artwork: root.entity-image; image-status: root.image-status;
+        error: root.entity-error;
+        allowed: root.controls-available;
+        controls: root.entity-controls; transport: root.transport-controls;
+        results: root.entity-results; result-message: root.entity-result-message;
+        groups: root.media-groups;
+        can-browse: root.media-can-browse;
+        section <=> root.media-section;
+        query-busy <=> root.media-query-busy;
+        query-title <=> root.media-query-title;
+        browse-path <=> root.media-browse-path;
+        browse-titles <=> root.media-browse-titles;
+        page <=> root.media-page;
+        close => { root.dismiss-details(); }
+        action(key, value) => { root.activity(); root.detail-action(root.details-data.entity-id, "entity:" + key, value); }
+        submit(key, fields) => { root.control-submit(root.details-data.entity-id, key, fields); }
+        virtual-key(key) => { root.virtual-key(key); }
+        navigate(key, argument, title) => { root.activity(); root.media-navigate(key, argument, title); }
+        activity => { root.activity(); }
+        editing(value) => { root.editing-controls = value; }
+    }
+
+    if details-open && !((root.details-data.control == "media" || root.details-data.control == "climate") && root.use-entity-controls): Rectangle {
         background: #00000066;
         TouchArea {
             clicked => { root.dismiss-details(); }
@@ -1800,35 +3335,48 @@ export component MainWindow inherits Window {
             sheet-content := VerticalLayout {
                 padding: root.landscape ? 28px : 24px;
                 spacing: 17px;
-                HorizontalLayout {
-                    spacing: 14px;
+                Rectangle {
+                    height: 60px;
                     Rectangle {
-                        width: 64px;
-                        height: 64px;
-                        border-radius: 18px;
-                        background: Palette.active-surface;
+                        x: 0px;
+                        width: 58px;
+                        height: 58px;
+                        border-radius: 17px;
+                        background: root.entity-presentation.active ? Palette.active-surface : Palette.soft;
                         Image {
                             source: Icons.source(root.details-data.icon);
-                            width: 36px;
-                            height: 36px;
+                            width: 34px;
+                            height: 34px;
                             x: (parent.width - self.width) / 2;
                             y: (parent.height - self.height) / 2;
-                            colorize: Palette.accent;
+                            colorize: root.entity-presentation.active ? Palette.accent : Palette.icon;
                         }
                     }
                     VerticalLayout {
+                        x: 72px;
+                        y: 0px;
+                        width: parent.width - 146px;
+                        height: parent.height;
                         alignment: center;
-                        spacing: 5px;
+                        spacing: 3px;
                         Text {
-                            text: root.german ? "Details" : "Details";
+                            text: root.details-data.name;
                             color: Palette.text;
-                            font-size: 20px;
+                            font-size: 24px;
                             font-weight: 650;
                             overflow: elide;
                         }
+                        Text {
+                            text: root.entity-presentation.headline;
+                            color: root.details-data.unavailable ? Palette.subtle : Palette.muted;
+                            font-size: 17px;
+                            font-weight: 550;
+                            overflow: elide;
+                        }
                     }
-                    Rectangle { horizontal-stretch: 1; }
                     Rectangle {
+                        x: parent.width - self.width;
+                        y: 0px;
                         width: 60px;
                         height: 60px;
                         accessible-role: button;
@@ -1849,7 +3397,9 @@ export component MainWindow inherits Window {
 
                 Rectangle {
                     vertical-stretch: 1;
-                    preferred-height: detail-body.preferred-height;
+                    min-height: root.details-fullscreen || root.landscape ? 0px : 240px;
+                    preferred-height: root.details-fullscreen || root.landscape
+                        ? 0px : min(detail-body.preferred-height, root.height - 130px);
                     clip: true;
                     // Where more content follows, the bottom edge fades out as the cue to swipe up.
                     Rectangle {
@@ -1865,7 +3415,12 @@ export component MainWindow inherits Window {
                     }
                 detail-flick := Flickable {
                     in property <bool> showing-response: root.showing-results;
+                    in property <string> entity-key: root.details-data.entity-id;
                     changed showing-response => { self.content-y = 0px; }
+                    changed entity-key => {
+                        self.content-y = 0px;
+                        root.show-advanced-controls = false;
+                    }
                     width: parent.width;
                     height: parent.height;
                     content-width: self.width;
@@ -1873,20 +3428,124 @@ export component MainWindow inherits Window {
                     detail-body := VerticalLayout {
                         width: parent.width;
                         spacing: 16px;
-                        Text {
-                            text: root.details-data.name;
-                            color: Palette.text;
-                            font-size: 28px;
-                            font-weight: 600;
-                            wrap: word-wrap;
+                        if root.entity-presentation.family == "image": Rectangle {
+                            height: root.entity-image.width > 0
+                                ? min(self.width * root.entity-image.height / root.entity-image.width, 520px)
+                                : 280px;
+                            border-radius: 22px;
+                            clip: true;
+                            background: Palette.surface-alt;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            if root.entity-image.width > 0: Image {
+                                source: root.entity-image;
+                                width: parent.width;
+                                height: parent.height;
+                                image-fit: contain;
+                            }
+                            if root.entity-image.width == 0: VerticalLayout {
+                                alignment: center;
+                                spacing: 12px;
+                                Image {
+                                    source: Icons.source(root.details-data.icon);
+                                    width: 56px;
+                                    height: 56px;
+                                    colorize: Palette.subtle;
+                                }
+                                Text {
+                                    text: root.image-status != "" ? root.image-status
+                                        : (root.german ? "Kein Bild verfügbar" : "No image available");
+                                    color: Palette.muted;
+                                    font-size: 20px;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
                         }
-                        if root.use-entity-controls && root.entity-image.width > 0: Image {
-                            source: root.entity-image;
-                            height: min(self.width * root.entity-image.height / root.entity-image.width, root.details-data.control == "camera" ? 520px : 260px);
-                            image-fit: contain;
+                        if root.entity-presentation.family != "image": Rectangle {
+                            min-height: root.entity-presentation.family == "toggle"
+                                || root.entity-presentation.family == "trigger"
+                                || root.entity-presentation.family == "security" ? 280px : 190px;
+                            border-radius: 24px;
+                            background: root.entity-presentation.active ? Palette.active-surface : Palette.surface-alt;
+                            border-width: 1px;
+                            border-color: root.entity-presentation.active ? Palette.accent : Palette.border;
+                            VerticalLayout {
+                                padding: 22px;
+                                alignment: center;
+                                spacing: 12px;
+                                Text {
+                                    text: root.entity-presentation.eyebrow.to-uppercase();
+                                    color: root.entity-presentation.active ? Palette.accent : Palette.muted;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                    letter-spacing: 1.2px;
+                                    horizontal-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    if root.entity-presentation.domain == "cover": CoverPositionGraphic {
+                                        position: root.entity-presentation.visual-value;
+                                    }
+                                    if root.entity-presentation.domain != "cover": Image {
+                                        source: Icons.source(root.details-data.icon);
+                                        width: 56px;
+                                        height: 56px;
+                                        colorize: root.entity-presentation.active ? Palette.accent : Palette.icon;
+                                    }
+                                }
+                                Text {
+                                    text: root.entity-presentation.headline;
+                                    color: Palette.text;
+                                    font-size: root.entity-presentation.domain == "datetime"
+                                        || root.entity-presentation.domain == "input_datetime" ? 30px
+                                        : root.entity-presentation.family == "numeric"
+                                        || root.entity-presentation.family == "measurement"
+                                        || root.entity-presentation.family == "value" ? 46px : 34px;
+                                    font-weight: 680;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
                         }
-                        if root.use-entity-controls && root.image-status != "": Text {
-                            text: root.image-status; color: Palette.muted; font-size: 20px; wrap: word-wrap;
+                        if root.use-entity-controls && root.details-data.control == "camera"
+                            && (root.camera-live-supported || root.details-data.intercom-available): VerticalLayout {
+                            spacing: 10px;
+                            if root.camera-live-mode != "": Text {
+                                text: root.camera-live-mode == "live"
+                                    ? (root.german ? "Livebild" : "Live video")
+                                    : (root.german ? "Livebild wird geladen …" : "Connecting to live video…");
+                                color: root.camera-live-mode == "live" ? Palette.accent : Palette.muted;
+                                font-size: 20px;
+                                font-weight: 650;
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                if root.camera-live-supported: ActionButton {
+                                    label: root.camera-live-mode != ""
+                                        ? (root.german ? "Livebild schließen" : "Close live video")
+                                        : (root.german ? "Live ansehen" : "Watch live");
+                                    icon: root.camera-live-mode == "" ? Icons.control("play") : Icons.control("stop");
+                                    primary: root.camera-live-mode == "";
+                                    enabled: root.controls-available && !root.details-data.intercom-pending;
+                                    clicked => {
+                                        root.detail-action(root.details-data.entity-id,
+                                            root.camera-live-mode == "" ? "camera_live_start" : "camera_live_stop", "");
+                                    }
+                                }
+                                if root.details-data.intercom-available: ActionButton {
+                                    label: root.details-data.intercom-active
+                                        ? (root.german ? "Gespräch beenden" : "End call")
+                                        : (root.german ? "Sprechen" : "Talk");
+                                    icon: @image-url("../../../assets/icons/media-microphone.svg");
+                                    enabled: root.controls-available && !root.details-data.intercom-pending;
+                                    danger: root.details-data.intercom-active;
+                                    clicked => {
+                                        root.detail-action(root.details-data.entity-id,
+                                            root.details-data.intercom-active ? "intercom_stop" : "intercom_start", "");
+                                    }
+                                }
+                            }
                         }
                         if root.media-title != "" && root.use-entity-controls: VerticalLayout {
                             spacing: 8px;
@@ -1908,14 +3567,6 @@ export component MainWindow inherits Window {
                                 action(key, value) => { root.detail-action(root.details-data.entity-id, "entity:" + key, value); }
                             }
                         }
-                        if root.media-title == "" || !root.use-entity-controls: Text {
-                            text: root.details-data.value;
-                            color: root.details-data.unavailable || root.details-data.control == "slider"
-                                ? Palette.subtle : Palette.accent;
-                            font-size: root.details-data.control == "slider" ? 18px : 40px;
-                            font-weight: 650;
-                            wrap: word-wrap;
-                        }
                         if root.entity-error != "": Text {
                             text: root.entity-error; color: Palette.error; font-size: 20px; wrap: word-wrap;
                         }
@@ -1930,13 +3581,37 @@ export component MainWindow inherits Window {
                             }
                         }
                         if root.use-entity-controls && !root.showing-results: VerticalLayout {
-                            spacing: 20px;
+                            spacing: 16px;
                             for control in root.entity-controls: EntityControlCard {
                                 item: control; german: root.german; allow-actions: root.controls-available;
                                 action(key, value) => { root.detail-action(root.details-data.entity-id, "entity:" + key, value); }
                                 submit(key, fields) => { root.control-submit(root.details-data.entity-id, key, fields); }
                                 virtual-key(key) => { root.virtual-key(key); }
                                 editing-changed(editing) => { root.editing-controls = editing; }
+                            }
+                            if root.entity-presentation.has-secondary: ActionButton {
+                                label: root.show-advanced-controls
+                                    ? (root.german ? "Weniger Steuerungen" : "Fewer controls")
+                                    : (root.german ? "Weitere Steuerungen" : "More controls");
+                                icon: @image-url("../../../assets/icons/chevron-right.svg");
+                                clicked => { root.show-advanced-controls = !root.show-advanced-controls; }
+                            }
+                            if root.show-advanced-controls: VerticalLayout {
+                                spacing: 16px;
+                                Text {
+                                    text: root.german ? "ERWEITERT" : "ADVANCED";
+                                    color: Palette.muted;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                    letter-spacing: 1.2px;
+                                }
+                                for control in root.advanced-controls: EntityControlCard {
+                                    item: control; german: root.german; allow-actions: root.controls-available;
+                                    action(key, value) => { root.detail-action(root.details-data.entity-id, "entity:" + key, value); }
+                                    submit(key, fields) => { root.control-submit(root.details-data.entity-id, key, fields); }
+                                    virtual-key(key) => { root.virtual-key(key); }
+                                    editing-changed(editing) => { root.editing-controls = editing; }
+                                }
                             }
                         }
                         if root.showing-results: HorizontalLayout {
@@ -1949,6 +3624,38 @@ export component MainWindow inherits Window {
                                 label: root.german ? "Mediathek" : "Library";
                                 enabled: root.controls-available;
                                 clicked => { root.detail-action(root.details-data.entity-id, "entity:media_browse", "{}"); }
+                            }
+                        }
+                        if root.showing-results && root.history-points.length > 0: Rectangle {
+                            height: 190px;
+                            border-radius: 18px;
+                            background: Palette.surface-alt;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            Text {
+                                x: 18px; y: 14px; width: parent.width - 36px; height: 28px;
+                                text: root.german ? "Letzte 24 Stunden" : "Last 24 hours";
+                                color: Palette.text; font-size: 20px; font-weight: 650;
+                            }
+                            Text {
+                                x: 18px; y: 42px; width: parent.width - 36px; height: 24px;
+                                text: root.history-caption; color: Palette.muted; font-size: 16px; overflow: elide;
+                            }
+                            plot := Rectangle {
+                                x: 18px; y: 74px; width: parent.width - 36px; height: 96px;
+                                background: transparent;
+                                Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Palette.border; }
+                                for point[index] in root.history-points: Rectangle {
+                                    private property <length> slot: plot.width / max(1, root.history-points.length);
+                                    x: index * self.slot + 1px;
+                                    y: parent.height - self.height;
+                                    width: max(3px, self.slot - 3px);
+                                    height: max(4px, (parent.height - 2px) * point.fraction);
+                                    border-radius: min(self.width, 4px) / 2;
+                                    background: Palette.accent-fill;
+                                    accessible-role: text;
+                                    accessible-label: point.label;
+                                }
                             }
                         }
                         if root.showing-results && root.entity-result-message != "": Text { text: root.entity-result-message; color: Palette.muted; font-size: 20px; wrap: word-wrap; }
@@ -2098,9 +3805,26 @@ export component MainWindow inherits Window {
                                     clicked => { root.detail-action(root.details-data.entity-id, "refresh_camera", ""); }
                                 }
                             }
+                            if root.details-data.intercom-available: ActionButton {
+                                label: root.details-data.intercom-active
+                                    ? (root.german ? "Gespräch beenden" : "End call")
+                                    : (root.german ? "Sprechen" : "Talk");
+                                enabled: root.details-data.controls-enabled && !root.details-data.intercom-pending;
+                                icon: @image-url("../../../assets/icons/media-microphone.svg");
+                                primary: !root.details-data.intercom-active;
+                                danger: root.details-data.intercom-active;
+                                dark-mode: root.dark-mode;
+                                clicked => {
+                                    root.detail-action(
+                                        root.details-data.entity-id,
+                                        root.details-data.intercom-active ? "intercom_stop" : "intercom_start",
+                                        ""
+                                    );
+                                }
+                            }
                             ActionButton {
-                                label: root.german ? "Aktualisieren" : "Refresh";
-                                enabled: root.details-data.controls-enabled;
+                                label: root.german ? "Bild aktualisieren" : "Refresh image";
+                                enabled: root.details-data.controls-enabled && !root.details-data.intercom-pending;
                                 icon: @image-url("../../../assets/icons/reload.svg");
                                 dark-mode: root.dark-mode;
                                 clicked => { root.detail-action(root.details-data.entity-id, "refresh_camera", ""); }
@@ -2113,14 +3837,14 @@ export component MainWindow inherits Window {
                             wrap: word-wrap;
                         }
                         if root.details-data.update-time != "": Text {
-                            text: (root.german ? "Aktualisiert: " : "Updated: ") + root.details-data.update-time;
+                            text: root.details-data.timestamp-label + ": " + root.details-data.update-time;
                             color: Palette.muted;
                             font-size: 16px;
                             wrap: word-wrap;
                         }
-                        if root.details-data.attributes != "": DetailField {
-                            label: "Details";
-                            value: root.details-data.attributes;
+                        if root.entity-presentation.supporting != "": DetailField {
+                            label: root.german ? "Informationen" : "Information";
+                            value: root.entity-presentation.supporting;
                             dark-mode: root.dark-mode;
                         }
                     }
@@ -2137,25 +3861,26 @@ export component MainWindow inherits Window {
             root.forget-armed = false;
         }
     }
-    if !boot-screen && (inspect-status || command-warning): Rectangle {
+    if !boot-screen && (inspect-status || (!root.notifications-managed && command-warning)): Rectangle {
         x: parent.width - self.width - 14px;
-        y: root.height < 360px ? 14px : root.height < 440px ? 62px : 82px;
+        y: root.header-height + 6px;
         width: min(parent.width - 28px, message.preferred-width + 24px);
         height: 48px;
         background: Palette.soft;
         border-radius: 8px;
-        message := Text {
+        message := StatusMarquee {
+            x: 12px;
+            width: parent.width - 24px;
+            height: parent.height;
             text: root.connection-text;
-            color: Palette.text;
+            text-color: Palette.text;
             font-size: 16px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            wrap: word-wrap;
+            center-short: true;
         }
     }
     if !boot-screen && inspect-status && allow-forget: Rectangle {
         x: parent.width - self.width - 14px;
-        y: (root.height < 360px ? 14px : root.height < 440px ? 62px : 82px) + 56px;
+        y: root.header-height + 62px;
         width: min(parent.width - 28px, 440px);
         height: min(card-content.preferred-height, parent.height - self.y - 14px);
         border-radius: 18px;
@@ -2325,6 +4050,21 @@ export component MainWindow inherits Window {
                 }
             }
         }
+    }
+    if !root.boot-screen && root.pairing-stage == "" && !root.details-open && root.height < 360px && (root.has-selected-room || root.rooms-page): HomeButton {
+        x: 12px; y: parent.height - self.height - 12px;
+        width: 56px; german: root.german; dark-mode: root.dark-mode;
+        chosen => { root.go-home(); }
+    }
+    if !root.boot-screen && root.pairing-stage == "": NotificationLayer {
+        width: parent.width; height: parent.height;
+        items: root.notices; preview: root.notice-preview; has-preview: root.has-notice-preview;
+        german: root.german; panel-open <=> root.notice-panel-open;
+        top-inset: root.header-height + 8px;
+        floating-indicator: root.height < 360px || (root.details-open && (root.details-data.control == "media" || root.details-data.control == "climate") && root.use-entity-controls);
+        read(origin, id) => { root.read-notice(origin, id); }
+        remove(origin, id) => { root.remove-notice(origin, id); }
+        activity => { root.activity(); }
     }
     if !boot-screen && show-clock: Rectangle {
         background: #07131b;
@@ -2557,6 +4297,30 @@ component WifiSignal inherits Rectangle {
     }
 }
 
+component BrandLockup inherits Rectangle {
+    in property <length> mark-size: 42px;
+    in property <length> word-size: 24px;
+    background: transparent;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 10px;
+        Image {
+            width: root.mark-size;
+            height: root.mark-size;
+            source: @image-url("../../../assets/brand/mark.svg");
+            image-fit: contain;
+        }
+        Text {
+            text: "Njörun";
+            color: Palette.text;
+            font-size: root.word-size;
+            font-weight: 600;
+            letter-spacing: -0.35px;
+            vertical-alignment: center;
+        }
+    }
+}
+
 export component CommissioningWindow inherits Window {
     default-font-family: "Inter";
     in-out property <string> color-scheme <=> Palette.scheme;
@@ -2591,6 +4355,9 @@ export component CommissioningWindow inherits Window {
     in property <bool> landscape: false;
     in property <string> network-link: "wifi";
     in property <string> clock-time: "--:--";
+    in property <string> boot-version: "0.1.0";
+    private property <bool> showing-boot: root.stage == "boot" || root.stage == "connecting"
+        || root.stage == "discovering" || root.stage == "authorizing" || root.stage == "loading";
 
     callback wifi-selected(int);
     callback instance-selected(int);
@@ -2604,21 +4371,19 @@ export component CommissioningWindow inherits Window {
     callback toggle-static-ip();
     callback input-cursor-positioned(int);
 
-    background: root.stage == "boot" ? #0c1d27 : Palette.page;
+    background: Palette.page;
     width: root.viewport-width * 1px;
     height: root.viewport-height * 1px;
-    if root.stage == "boot": Rectangle {
-        background: #0c1d27;
-        Image {
-            width: min(parent.width * 0.72, parent.height * 0.64);
-            height: self.width;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            source: @image-url("../../../assets/brand/boot.svg");
-            image-fit: contain;
-        }
+    if root.showing-boot: BootScreen {
+        width: parent.width;
+        height: parent.height;
+        version: root.boot-version;
+        german: root.german;
+        stage: root.stage;
+        target: root.stage == "connecting" ? root.selected-wifi : root.selected-instance;
+        error-message: root.error-message;
     }
-    if root.stage != "boot": VerticalLayout {
+    if !root.showing-boot: VerticalLayout {
         padding-left: root.landscape ? 34px : 22px;
         padding-right: root.landscape ? 34px : 22px;
         padding-top: root.landscape ? 18px : 14px;
@@ -2628,13 +4393,12 @@ export component CommissioningWindow inherits Window {
         Rectangle {
             height: root.oobe && root.width < 760px ? 116px : 72px;
             background: transparent;
-            Image {
-                source: Palette.dark ? @image-url("../../../assets/brand/wordmark-dark.svg") : @image-url("../../../assets/brand/wordmark-light.svg");
+            BrandLockup {
                 x: 0px;
                 width: root.landscape ? 174px : 152px;
-                height: self.width / 2.7143;
-                y: (64px - self.height) / 2;
-                image-fit: contain;
+                height: 64px;
+                mark-size: root.landscape ? 44px : 40px;
+                word-size: root.landscape ? 25px : 23px;
             }
             if root.oobe: Rectangle {
                 x: root.width < 760px ? 0px : (parent.width - self.width) / 2;
@@ -2883,46 +4647,6 @@ export component CommissioningWindow inherits Window {
                 german: root.german;
                 key-pressed(value) => { root.key-pressed(value); }
             }
-        }
-
-        if root.stage == "connecting" || root.stage == "discovering" || root.stage == "authorizing" || root.stage == "loading": VerticalLayout {
-            alignment: center;
-            spacing: 18px;
-            Rectangle { vertical-stretch: 1; background: transparent; }
-            Rectangle {
-                height: 28px;
-                background: transparent;
-                SetupProgressIndicator {
-                    x: (parent.width - self.width) / 2;
-                }
-            }
-            Text {
-                text: root.stage == "connecting"
-                    ? (root.german ? "WLAN wird verbunden …" : "Connecting to Wi-Fi…")
-                    : root.stage == "discovering"
-                        ? (root.german ? "Home Assistant wird gesucht …" : "Looking for Home Assistant…")
-                        : root.stage == "loading"
-                            ? (root.german ? "Dein Zuhause wird geladen …" : "Loading your home…")
-                            : (root.german ? "Home Assistant wird kontaktiert …" : "Contacting Home Assistant…");
-                color: Palette.text;
-                font-size: root.landscape ? 29px : 27px;
-                font-weight: 650;
-                horizontal-alignment: center;
-            }
-            Text {
-                text: root.stage == "connecting" ? root.selected-wifi : root.selected-instance;
-                color: Palette.muted;
-                font-size: 18px;
-                horizontal-alignment: center;
-            }
-            if root.error-message != "": Text {
-                text: root.error-message;
-                color: Palette.error;
-                font-size: 16px;
-                horizontal-alignment: center;
-                wrap: word-wrap;
-            }
-            Rectangle { vertical-stretch: 1; background: transparent; }
         }
 
         if root.stage == "discovery": VerticalLayout {

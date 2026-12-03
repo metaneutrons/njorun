@@ -20,6 +20,7 @@ fn state(entity_id: &str, state: &str, attributes: Value) -> HaEntityState {
                 .collect()
         }),
         last_updated: None,
+        last_changed: None,
     }
 }
 

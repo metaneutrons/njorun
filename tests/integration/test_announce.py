@@ -154,6 +154,7 @@ def _runtime():
     runtime._entities_created = set()
     runtime._lock = asyncio.Lock()
     runtime._closed = False
+    runtime._asset_tasks = set()
     runtime.store = _MemoryStore()
     runtime.hass = types.SimpleNamespace(auth=_FakeAuth())
     return runtime

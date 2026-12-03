@@ -13,6 +13,7 @@ use serde_json::Value;
 
 pub mod actions;
 pub mod attributes;
+pub mod audio;
 pub mod catalog_confirmation;
 pub mod controls;
 pub mod display;
@@ -28,6 +29,7 @@ pub mod logging;
 pub mod media;
 pub mod network;
 pub mod network_message;
+pub mod notifications;
 pub mod orientation;
 pub mod ota;
 pub mod presentation;
@@ -62,6 +64,8 @@ pub struct HaEntityState {
     pub attributes: BTreeMap<String, Value>,
     #[serde(default)]
     pub last_updated: Option<String>,
+    #[serde(default)]
+    pub last_changed: Option<String>,
 }
 
 /// An area registry row. The input slice order is Home Assistant room order.
@@ -1231,7 +1235,6 @@ impl AppCore {
             });
         }
         self.ensure_ready_for_action(entity_id)?;
-
         let (service, kind) = match behavior {
             TapBehavior::Toggle => {
                 let Some(target) = current_state
@@ -1310,8 +1313,14 @@ impl AppCore {
             return Err(ActionError::Unsupported);
         }
         let (kind, call) = action.plan(tile)?;
-        self.ensure_ready_for_action(entity_id)?;
-        self.begin_action(entity_id, kind);
+        if call.is_media_query() {
+            self.ensure_ready_for_query()?;
+        } else {
+            self.ensure_ready_for_action(entity_id)?;
+        }
+        if !call.is_media_query() {
+            self.begin_action(entity_id, kind);
+        }
         Ok(PrimaryTap::Call {
             entity_id: entity_id.to_owned(),
             call,
@@ -1319,13 +1328,18 @@ impl AppCore {
     }
 
     fn ensure_ready_for_action(&self, entity_id: &str) -> Result<(), ActionError> {
+        self.ensure_ready_for_query()?;
+        if self.pending_actions.contains_key(entity_id) {
+            return Err(ActionError::AlreadyPending);
+        }
+        Ok(())
+    }
+
+    const fn ensure_ready_for_query(&self) -> Result<(), ActionError> {
         match self.dashboard.connection {
             ConnectionStatus::Offline => return Err(ActionError::Offline),
             ConnectionStatus::Synchronizing => return Err(ActionError::Synchronizing),
             ConnectionStatus::Ready => {}
-        }
-        if self.pending_actions.contains_key(entity_id) {
-            return Err(ActionError::AlreadyPending);
         }
         Ok(())
     }
@@ -1808,6 +1822,13 @@ fn validate_state(state: &HaEntityState) -> Result<(), CoreError> {
         .last_updated
         .as_ref()
         .is_some_and(|last_updated| last_updated.chars().count() > MAX_LAST_UPDATED_CHARS)
+    {
+        return Err(CoreError::StateTooLong);
+    }
+    if state
+        .last_changed
+        .as_ref()
+        .is_some_and(|last_changed| last_changed.chars().count() > MAX_LAST_UPDATED_CHARS)
     {
         return Err(CoreError::StateTooLong);
     }

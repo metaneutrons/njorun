@@ -280,6 +280,7 @@ mod tests {
                 state: state.into(),
                 attributes: BTreeMap::new(),
                 last_updated: None,
+                last_changed: None,
             }),
             is_stale: false,
             command_enabled: true,
@@ -638,6 +639,7 @@ mod tests {
             .chain(temperature.map(|value| ("temperature".into(), json!(value))))
             .collect(),
             last_updated: None,
+            last_changed: None,
         };
         let mut core = AppCore::new();
         core.set_connection(ConnectionStatus::Ready);

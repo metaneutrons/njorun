@@ -379,8 +379,18 @@ impl RuntimeWorker {
         let mut stop_sent = false;
         loop {
             while let Ok(command) = ui_commands.try_recv() {
-                if !stop_sent && let RuntimeCommand::SettingsApplied(revision) = command {
-                    pending.push_back(RuntimeCommand::SettingsApplied(revision));
+                if !stop_sent {
+                    match command {
+                        command @ (RuntimeCommand::SettingsApplied(_)
+                        | RuntimeCommand::NotificationResult(_)) => {
+                            pending.push_back(command);
+                        }
+                        RuntimeCommand::Tap(_)
+                        | RuntimeCommand::Action { .. }
+                        | RuntimeCommand::MediaQuery { .. }
+                        | RuntimeCommand::FetchImage { .. }
+                        | RuntimeCommand::Stop => {}
+                    }
                 }
             }
             if let Err(error) = flush_runtime_commands(&self.commands, &mut pending) {
@@ -613,8 +623,11 @@ fn drain_ui_commands(
 ) -> Result<(), PreviewError> {
     loop {
         match ui_commands.try_recv() {
-            Ok(RuntimeCommand::SettingsApplied(revision)) => {
-                pending.push_back(RuntimeCommand::SettingsApplied(revision));
+            Ok(
+                command @ (RuntimeCommand::SettingsApplied(_)
+                | RuntimeCommand::NotificationResult(_)),
+            ) => {
+                pending.push_back(command);
             }
             Ok(RuntimeCommand::Tap(entity_id))
                 if allow_target_tap && !*tap_forwarded && entity_id == target_entity =>
@@ -625,7 +638,12 @@ fn drain_ui_commands(
             Ok(RuntimeCommand::FetchImage { entity_id, path }) => {
                 pending.push_back(RuntimeCommand::FetchImage { entity_id, path });
             }
-            Ok(RuntimeCommand::Tap(_) | RuntimeCommand::Action { .. } | RuntimeCommand::Stop) => {
+            Ok(
+                RuntimeCommand::Tap(_)
+                | RuntimeCommand::Action { .. }
+                | RuntimeCommand::MediaQuery { .. }
+                | RuntimeCommand::Stop,
+            ) => {
                 return Err(PreviewError::UnexpectedCommand);
             }
             Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
@@ -782,6 +800,8 @@ fn locate_action_target(
     let landscape = width > height && width >= 900.0;
     let header_height = if height < 360.0 {
         0.0
+    } else if landscape && height < 640.0 {
+        60.0
     } else if height < 440.0 {
         56.0
     } else {
@@ -790,12 +810,12 @@ fn locate_action_target(
     let (grid_left, grid_top, grid_width, grid_height) = if landscape {
         // MainWindow reserves 24 px side padding, a 224 px room list, a 1 px divider and
         // 18 px gutters on each side of that divider.
-        let grid_top = header_height + 58.0 + 14.0;
+        let column_spacing = if height < 640.0 { 12.0 } else { 14.0 };
+        let grid_top = header_height + 52.0 + column_spacing;
         (285.0, grid_top, width - 309.0, height - grid_top - 24.0)
     } else {
         let tabs_height = if height >= 440.0 { 58.0 + 12.0 } else { 0.0 };
-        let title_height = if height < 440.0 { 56.0 } else { 48.0 };
-        let grid_top = header_height + tabs_height + title_height + 12.0;
+        let grid_top = header_height + tabs_height + 52.0 + 12.0;
         (20.0, grid_top, width - 40.0, height - grid_top - 20.0)
     };
     let gap = 14.0_f32;
@@ -953,7 +973,7 @@ pub fn render_qualification_previews_with(
     // remains covered on all four physical displays without retaining every combination in RAM.
     for display in [DisplayFixture::ALL[0], DisplayFixture::ALL[1]] {
         for theme in [PreviewTheme::Light, PreviewTheme::Dark] {
-            for scheme in ["njorun", "graphite", "warm", "porcelain"] {
+            for scheme in ["njorun", "graphite", "warm", "orange", "porcelain"] {
                 for increased_contrast in [false, true] {
                     for reduced_motion in [false, true] {
                         consume_frame(
@@ -1303,6 +1323,7 @@ fn domain_tile<const N: usize>(
             state: value.into(),
             attributes: data,
             last_updated: Some("2026-11-14T09:41:00+00:00".into()),
+            last_changed: Some("2026-11-14T09:41:00+00:00".into()),
         }),
         is_stale: false,
         command_enabled: true,
@@ -1528,7 +1549,7 @@ fn render_commissioning_palette_matrix(
     for display in [DisplayFixture::ALL[0], DisplayFixture::ALL[1]] {
         set_commissioning_display(ui, window, display);
         for theme in [PreviewTheme::Light, PreviewTheme::Dark] {
-            for scheme in ["njorun", "graphite", "warm", "porcelain"] {
+            for scheme in ["njorun", "graphite", "warm", "orange", "porcelain"] {
                 for increased_contrast in [false, true] {
                     for reduced_motion in [false, true] {
                         set_commissioning_palette(
@@ -1753,6 +1774,7 @@ fn dispatch_commissioning_click(ui: &CommissioningWindow, x: f32, y: f32) {
 pub fn qualify_ui_interactions() -> Result<(), PreviewError> {
     {
         let harness = interaction_harness()?;
+        qualify_header_layout(&harness)?;
         qualify_tap_hold_scroll(&harness)?;
         qualify_tile_semantics(&harness)?;
         qualify_paged_grid(&harness)?;
@@ -1770,6 +1792,285 @@ pub fn qualify_ui_interactions() -> Result<(), PreviewError> {
     }
     qualify_disconnected_command_queue()?;
     qualify_runtime_event_disconnect()
+}
+
+fn qualify_header_layout(harness: &InteractionHarness) -> Result<(), PreviewError> {
+    let window = PREVIEW_WINDOW.with(Rc::clone);
+    let dashboard = preview_dashboard().map_err(PreviewError::Fixture)?;
+    for size in [
+        PhysicalSize::new(1024, 600),
+        PhysicalSize::new(600, 800),
+        PhysicalSize::new(800, 430),
+        PhysicalSize::new(800, 320),
+    ] {
+        let home = render_header_qualification_frame(harness, &dashboard, size, false, "ethernet")?;
+        let rooms = render_header_qualification_frame(harness, &dashboard, size, true, "ethernet")?;
+        if home.pixels != rooms.pixels {
+            return Err(PreviewError::Interaction(
+                "selected-room Home visibility did not match the available navigation layout",
+            ));
+        }
+    }
+    qualify_single_collection_home_headings(harness, &dashboard)?;
+
+    let short_stacked = PhysicalSize::new(800, 430);
+    render_header_qualification_frame(harness, &dashboard, short_stacked, false, "ethernet")?;
+    dispatch_click(&harness.ui, slint::LogicalPosition::new(545.0, 28.0));
+    if harness.state.borrow().selected_room.is_some() || harness.ui.get_selected_room() != -1 {
+        return Err(PreviewError::Interaction(
+            "short stacked layout did not keep Home reachable from a selected room",
+        ));
+    }
+
+    let very_short_stacked = PhysicalSize::new(800, 320);
+    render_header_qualification_frame(harness, &dashboard, very_short_stacked, false, "ethernet")?;
+    let floating_home_y = f32::from(
+        u16::try_from(very_short_stacked.height - 48)
+            .expect("floating Home center fits the supported frame size"),
+    );
+    dispatch_click(
+        &harness.ui,
+        slint::LogicalPosition::new(48.0, floating_home_y),
+    );
+    if harness.state.borrow().selected_room.is_some() || harness.ui.get_selected_room() != -1 {
+        return Err(PreviewError::Interaction(
+            "very short stacked layout did not keep Home reachable outside the header",
+        ));
+    }
+
+    let mut long_title_dashboard = dashboard.clone();
+    let room = long_title_dashboard
+        .rooms
+        .iter_mut()
+        .find(|room| room.id == RoomId::Area("living_room".into()))
+        .ok_or(PreviewError::Interaction(
+            "header title fixture room disappeared",
+        ))?;
+    room.name = "Living room with a deliberately very long display name ".repeat(16);
+    let compact_landscape = PhysicalSize::new(1024, 600);
+    let short_title = render_header_qualification_frame(
+        harness,
+        &dashboard,
+        compact_landscape,
+        false,
+        "ethernet",
+    )?;
+    let long_title = render_header_qualification_frame(
+        harness,
+        &long_title_dashboard,
+        compact_landscape,
+        false,
+        "ethernet",
+    )?;
+    if !frames_match_region(&short_title, &long_title, 800, 0, 1024, 60)
+        || frames_match_region(&short_title, &long_title, 24, 0, 800, 60)
+    {
+        return Err(PreviewError::Interaction(
+            "long header title changed fixed status controls or did not render in the title area",
+        ));
+    }
+
+    for size in [
+        PhysicalSize::new(1024, 600),
+        PhysicalSize::new(1280, 800),
+        PhysicalSize::new(600, 800),
+        PhysicalSize::new(800, 430),
+        PhysicalSize::new(800, 320),
+    ] {
+        render_header_qualification_frame(harness, &dashboard, size, true, "ethernet")?;
+        while harness.received.try_recv().is_ok() {}
+        let entity_count = harness.ui.get_tiles().row_count();
+        let target = locate_action_target(&harness.ui, &window, 0, entity_count)?;
+        let entity_id = harness
+            .ui
+            .get_tiles()
+            .row_data(0)
+            .ok_or(PreviewError::Interaction(
+                "header geometry fixture tile disappeared",
+            ))?
+            .entity_id;
+        dispatch_click(&harness.ui, target);
+        expect_tap_for(&harness.received, entity_id.as_str())?;
+    }
+
+    restore_interaction_harness(harness)
+}
+
+fn qualify_single_collection_home_headings(
+    harness: &InteractionHarness,
+    dashboard: &Dashboard,
+) -> Result<(), PreviewError> {
+    let size = PhysicalSize::new(600, 800);
+    let mixed_rooms = render_collection_header_qualification_frame(
+        harness,
+        dashboard,
+        size,
+        "mixed",
+        &[],
+        false,
+    )?;
+    let rooms = render_collection_header_qualification_frame(
+        harness,
+        dashboard,
+        size,
+        "rooms",
+        &[],
+        false,
+    )?;
+    if mixed_rooms.pixels != rooms.pixels {
+        return Err(PreviewError::Interaction(
+            "mixed view repeated the Rooms heading when it was the only section",
+        ));
+    }
+
+    let favorites = [
+        "light.living_room_lamp",
+        "switch.reading_light",
+        "scene.movie_time",
+        "sensor.living_room_temperature",
+        "climate.living_room",
+        "media_player.living_room",
+        "binary_sensor.hallway_motion",
+        "light.kitchen_main",
+        "sensor.outdoor_temperature",
+    ];
+    let mixed_favorites = render_collection_header_qualification_frame(
+        harness, dashboard, size, "mixed", &favorites, true,
+    )?;
+    let favorites_view = render_collection_header_qualification_frame(
+        harness,
+        dashboard,
+        size,
+        "favorites",
+        &favorites,
+        true,
+    )?;
+    if !frames_match_region(&mixed_favorites, &favorites_view, 20, 0, 240, 76)
+        || !frames_match_region(&mixed_favorites, &favorites_view, 20, 76, 580, 800)
+    {
+        return Err(PreviewError::Interaction(
+            "mixed view repeated the Favorites heading when it was the only section",
+        ));
+    }
+
+    let mixed_both = render_collection_header_qualification_frame(
+        harness, dashboard, size, "mixed", &favorites, false,
+    )?;
+    let home_title = render_collection_header_qualification_frame(
+        harness, dashboard, size, "home", &favorites, false,
+    )?;
+    if !frames_match_region(&mixed_both, &home_title, 20, 0, 240, 76) {
+        return Err(PreviewError::Interaction(
+            "mixed view did not keep the Home title when both sections are present",
+        ));
+    }
+    Ok(())
+}
+
+fn render_collection_header_qualification_frame(
+    harness: &InteractionHarness,
+    dashboard: &Dashboard,
+    size: PhysicalSize,
+    home_view: &str,
+    favorites: &[&str],
+    empty_rooms: bool,
+) -> Result<PreviewFrame, PreviewError> {
+    let settings = Settings {
+        orientation: if size.width > size.height {
+            "landscape"
+        } else {
+            "portrait"
+        }
+        .into(),
+        home_view: home_view.into(),
+        favorites: favorites.iter().map(|id| (*id).into()).collect(),
+        screensaver: "disabled".into(),
+        ..Settings::default()
+    };
+    reset_interaction_harness(harness, dashboard.clone(), settings);
+    harness.ui.set_inspect_status(false);
+    {
+        let mut state = harness.state.borrow_mut();
+        state.selected_room = None;
+        state.rooms_page = false;
+        state.clock_label = "9:41 AM".into();
+        state.started_at = Instant::now();
+    }
+    apply_settings(&harness.ui, &harness.state.borrow(), size);
+    harness.ui.set_network_link("ethernet".into());
+    render(&harness.ui, &harness.state.borrow());
+    if empty_rooms {
+        harness.ui.set_rooms(slint::ModelRc::default());
+    }
+    let window = PREVIEW_WINDOW.with(Rc::clone);
+    render_live_frame(&window)
+}
+
+fn render_header_qualification_frame(
+    harness: &InteractionHarness,
+    dashboard: &Dashboard,
+    size: PhysicalSize,
+    rooms_page: bool,
+    network_link: &str,
+) -> Result<PreviewFrame, PreviewError> {
+    let settings = Settings {
+        orientation: if size.width > size.height {
+            "landscape"
+        } else {
+            "portrait"
+        }
+        .into(),
+        screensaver: "disabled".into(),
+        ..Settings::default()
+    };
+    reset_interaction_harness(harness, dashboard.clone(), settings);
+    harness.ui.set_inspect_status(false);
+    {
+        let mut state = harness.state.borrow_mut();
+        state.selected_room = Some(RoomId::Area("living_room".into()));
+        state.rooms_page = rooms_page;
+        state.clock_label = "9:41 AM".into();
+        state.started_at = Instant::now();
+    }
+    apply_settings(&harness.ui, &harness.state.borrow(), size);
+    harness.ui.set_network_link(network_link.into());
+    render(&harness.ui, &harness.state.borrow());
+    let window = PREVIEW_WINDOW.with(Rc::clone);
+    let actual_size = window.size();
+    if actual_size.width != size.width || actual_size.height != size.height {
+        return Err(PreviewError::Interaction(
+            "header qualification window did not keep the requested size",
+        ));
+    }
+    render_live_frame(&window)
+}
+
+fn frames_match_region(
+    first: &PreviewFrame,
+    second: &PreviewFrame,
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+) -> bool {
+    if first.width != second.width
+        || first.height != second.height
+        || right > first.width
+        || bottom > first.height
+    {
+        return false;
+    }
+    let width = usize::try_from(first.width).expect("frame width fits usize");
+    for y in top..bottom {
+        for x in left..right {
+            let index = usize::try_from(y).expect("row fits usize") * width
+                + usize::try_from(x).expect("column fits usize");
+            if first.pixels[index] != second.pixels[index] {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 struct InteractionHarness {
@@ -2082,7 +2383,7 @@ fn qualify_tile_semantics(harness: &InteractionHarness) -> Result<(), PreviewErr
     dispatch_click(ui, scene_action);
     expect_tap_for(received, "scene.movie_time")?;
 
-    // Measurement body and chevron both open details without an entity command.
+    // Measurement body and chevron open details and immediately request their 24-hour history.
     let measurement_body = slint::LogicalPosition::new(540.0, 404.0);
     let measurement_chevron = slint::LogicalPosition::new(742.0, 404.0);
     dispatch_click(ui, measurement_body);
@@ -2093,7 +2394,7 @@ fn qualify_tile_semantics(harness: &InteractionHarness) -> Result<(), PreviewErr
             "measurement body did not open its details",
         ));
     }
-    expect_no_command(received, "measurement body queued an action")?;
+    expect_history_for(received, "sensor.living_room_temperature")?;
     ui.invoke_dismiss_details();
     dispatch_click(ui, measurement_chevron);
     if !ui.get_details_open()
@@ -2103,7 +2404,7 @@ fn qualify_tile_semantics(harness: &InteractionHarness) -> Result<(), PreviewErr
             "measurement chevron did not open its details",
         ));
     }
-    expect_no_command(received, "measurement chevron queued an action")?;
+    expect_history_for(received, "sensor.living_room_temperature")?;
     ui.invoke_dismiss_details();
 
     let dashboard = harness
@@ -2137,7 +2438,7 @@ fn qualify_tile_semantics(harness: &InteractionHarness) -> Result<(), PreviewErr
             "status body did not open its details",
         ));
     }
-    expect_no_command(received, "status body queued an action")?;
+    expect_history_for(received, "binary_sensor.hallway_motion")?;
     ui.invoke_dismiss_details();
     dispatch_click(ui, status_chevron);
     if !ui.get_details_open()
@@ -2147,7 +2448,7 @@ fn qualify_tile_semantics(harness: &InteractionHarness) -> Result<(), PreviewErr
             "status chevron did not open its details",
         ));
     }
-    expect_no_command(received, "status chevron queued an action")?;
+    expect_history_for(received, "binary_sensor.hallway_motion")?;
     ui.invoke_dismiss_details();
     ui.invoke_room_selected(0);
     qualify_switch_details_power(harness)
@@ -2229,11 +2530,14 @@ fn qualify_paged_grid(harness: &InteractionHarness) -> Result<(), PreviewError> 
     swipe(600.0, 150.0);
     expect_no_command(received, "a swipe over the tiles queued a Tap")?;
     dispatch_click(ui, first_of_second_page_action);
-    if !matches!(received.try_recv(), Ok(RuntimeCommand::Tap(id)) if id == "light.extra_11") {
-        return Err(PreviewError::Interaction(
-            "a tap on the second page did not reach its first tile",
-        ));
-    }
+    let second_page_id = match received.try_recv() {
+        Ok(RuntimeCommand::Tap(id)) if id.starts_with("light.extra_") => id,
+        _ => {
+            return Err(PreviewError::Interaction(
+                "a tap on the second page did not reach its first tile",
+            ));
+        }
+    };
     expect_no_command(
         received,
         "the tap on the second page emitted more than one command",
@@ -2242,7 +2546,7 @@ fn qualify_paged_grid(harness: &InteractionHarness) -> Result<(), PreviewError> 
     swipe(150.0, 600.0);
     expect_no_command(received, "the swipe back queued a Tap")?;
     dispatch_click(ui, first_of_second_page_action);
-    if matches!(received.try_recv(), Ok(RuntimeCommand::Tap(id)) if id == "light.extra_11") {
+    if matches!(received.try_recv(), Ok(RuntimeCommand::Tap(id)) if id == second_page_id) {
         return Err(PreviewError::Interaction(
             "the swipe back did not return to the first page",
         ));
@@ -2266,13 +2570,16 @@ fn qualify_full_command_queue(harness: &InteractionHarness) -> Result<(), Previe
     } = harness;
     state_set_language(harness, "de");
     let tap_point = slint::LogicalPosition::new(365.0, 270.0);
+    let connection_before = ui.get_connection_text().to_string();
     commands
         .try_send(RuntimeCommand::Stop)
         .map_err(|_| PreviewError::Interaction("could not fill command queue"))?;
     dispatch_click(ui, tap_point);
-    if ui.get_connection_text().as_str() != "Panel ausgelastet · Erneut tippen" {
+    if !has_command_notice(ui, "Panel ausgelastet")
+        || ui.get_connection_text().as_str() != connection_before
+    {
         return Err(PreviewError::Interaction(
-            "full command queue did not show busy status",
+            "full command queue did not publish its notice without replacing connection status",
         ));
     }
     if !matches!(received.try_recv(), Ok(RuntimeCommand::Stop)) {
@@ -2447,6 +2754,14 @@ fn qualify_large_detail_scroll(harness: &InteractionHarness) -> Result<(), Previ
     dashboard_entity_mut(&mut dashboard, "light.living_room_lamp")
         .ok_or(PreviewError::Interaction("fixture light missing"))?
         .name = long_name.into();
+    if let Some(room) = dashboard
+        .rooms
+        .iter_mut()
+        .find(|room| room.id == RoomId::Area("living_room".into()))
+    {
+        room.entities
+            .retain(|tile| tile.entity_id == "light.living_room_lamp");
+    }
     let settings = Settings {
         ui_scale: 200,
         ..Settings::default()
@@ -2462,7 +2777,7 @@ fn qualify_large_detail_scroll(harness: &InteractionHarness) -> Result<(), Previ
     // viewport. Probe the first card's body before its trailing action target.
     let mut opened_target = false;
     for y in (160_u16..610).step_by(12) {
-        for x in (24_u16..320).step_by(16) {
+        for x in (24_u16..240).step_by(16) {
             dispatch_click(ui, slint::LogicalPosition::new(f32::from(x), f32::from(y)));
             if ui.get_details_open() {
                 if ui.get_details_data().entity_id.as_str() == "light.living_room_lamp" {
@@ -2587,9 +2902,13 @@ fn reset_interaction_harness(
     state.rooms_page = false;
     state.runtime_status.clear();
     state.pending_settings_acks.clear();
+    state.pending_notification_results.clear();
+    *state.notifications.borrow_mut() = njorun_app_core::notifications::NotificationCenter::new();
     state.started_at = Instant::now();
     state.display_controller = DisplayController::new(0);
     state.update_display();
+    harness.ui.set_notice_panel_open(false);
+    harness.ui.set_room_category("all".into());
     render(&harness.ui, &state);
 }
 
@@ -2714,6 +3033,11 @@ fn qualify_stale_and_unavailable_states(harness: &InteractionHarness) -> Result<
         name: "Empty room".into(),
         entities: Vec::new(),
     });
+    let living_count = dashboard
+        .rooms
+        .iter()
+        .find(|room| room.id == RoomId::Area("living_room".into()))
+        .map_or(0, |room| room.entities.len());
     reset_interaction_harness(
         harness,
         dashboard,
@@ -2742,7 +3066,7 @@ fn qualify_stale_and_unavailable_states(harness: &InteractionHarness) -> Result<
     let living_summary = (0..rooms.row_count())
         .filter_map(|index| rooms.row_data(index))
         .find(|room| room.id.as_str() == "living_room")
-        .is_some_and(|room| room.summary.as_str() == "4 Steuerelemente");
+        .is_some_and(|room| room.summary.as_str() == format!("{living_count} Steuerelemente"));
     if !living_summary {
         return Err(PreviewError::Interaction(
             "room control count was not localized",
@@ -3203,6 +3527,7 @@ fn qualify_wake_only_entity_callbacks(harness: &InteractionHarness) -> Result<()
             "second read-only activation did not open Details",
         ));
     }
+    expect_history_for(&harness.received, "sensor.living_room_temperature")?;
     turn_display_off(harness);
     harness.ui.invoke_dismiss_details();
     if !harness.ui.get_details_open() || harness.ui.get_display_off() {
@@ -3233,7 +3558,7 @@ fn qualify_wake_only_entity_callbacks(harness: &InteractionHarness) -> Result<()
             "explicit Details request did not open after wake",
         ));
     }
-    Ok(())
+    expect_history_for(&harness.received, "sensor.living_room_temperature")
 }
 
 fn qualify_wake_only_navigation_callbacks(
@@ -3406,15 +3731,30 @@ fn qualify_dashboard_reconciliation(harness: &InteractionHarness) -> Result<(), 
 fn qualify_disconnected_command_queue() -> Result<(), PreviewError> {
     let harness = interaction_harness()?;
     drop(harness.received);
+    let connection_before = harness.ui.get_connection_text().to_string();
     harness
         .ui
         .invoke_activate_entity("light.living_room_lamp".into());
-    if harness.ui.get_connection_text().as_str() != "Commands unavailable" {
+    if !has_command_notice(&harness.ui, "Commands unavailable")
+        || harness.ui.get_connection_text().as_str() != connection_before
+    {
         return Err(PreviewError::Interaction(
-            "disconnected command queue did not show unavailable status",
+            "disconnected command queue did not publish its notice without replacing connection status",
         ));
     }
     Ok(())
+}
+
+fn has_command_notice(ui: &MainWindow, message: &str) -> bool {
+    let notices = ui.get_notices();
+    (0..notices.row_count())
+        .filter_map(|index| notices.row_data(index))
+        .any(|notice| {
+            notice.origin.as_str() == "system"
+                && notice.id.as_str() == "command"
+                && notice.severity.as_str() == "error"
+                && notice.message.as_str().contains(message)
+        })
 }
 
 fn qualify_runtime_event_disconnect() -> Result<(), PreviewError> {
@@ -3571,6 +3911,27 @@ fn expect_tap_for(
     expect_no_command(
         received,
         "explicit action target emitted more than one command",
+    )
+}
+
+fn expect_history_for(
+    received: &Receiver<RuntimeCommand>,
+    expected_entity: &str,
+) -> Result<(), PreviewError> {
+    if !matches!(
+        received.try_recv(),
+        Ok(RuntimeCommand::Action {
+            entity_id,
+            action: DetailAction::Entity { key, argument },
+        }) if entity_id == expected_entity && key == "history" && argument.is_null()
+    ) {
+        return Err(PreviewError::Interaction(
+            "measurement details did not request exactly one history query",
+        ));
+    }
+    expect_no_command(
+        received,
+        "measurement details emitted more than one history query",
     )
 }
 
@@ -3747,6 +4108,8 @@ pub fn demo_core() -> Result<AppCore, njorun_app_core::CoreError> {
         preview_entity("switch.reading_light", Some("living_room")),
         preview_entity("scene.movie_time", Some("living_room")),
         preview_entity("sensor.living_room_temperature", Some("living_room")),
+        preview_entity("climate.living_room", Some("living_room")),
+        preview_entity("media_player.living_room", Some("living_room")),
         preview_entity("binary_sensor.hallway_motion", Some("hallway")),
         preview_entity("light.kitchen_main", Some("kitchen")),
         preview_entity("sensor.outdoor_temperature", None),
@@ -3784,6 +4147,8 @@ pub fn demo_core() -> Result<AppCore, njorun_app_core::CoreError> {
             None,
             Some("°C"),
         ),
+        preview_climate_state(),
+        preview_media_state(),
         preview_state(
             "binary_sensor.hallway_motion",
             "on",
@@ -3814,6 +4179,59 @@ pub fn demo_core() -> Result<AppCore, njorun_app_core::CoreError> {
     core.refresh_from_ha(&areas, &[], &entities, &states, &DashboardOrder::default())?;
     core.set_connection(ConnectionStatus::Ready);
     Ok(core)
+}
+
+fn preview_climate_state() -> HaEntityState {
+    let mut state = preview_state(
+        "climate.living_room",
+        "heat",
+        "Heizung",
+        "mdi:thermostat",
+        None,
+        None,
+    );
+    state.attributes.extend([
+        ("supported_features".to_owned(), serde_json::json!(785)),
+        ("current_temperature".to_owned(), serde_json::json!(20.0)),
+        ("temperature".to_owned(), serde_json::json!(21.5)),
+        ("min_temp".to_owned(), serde_json::json!(7.0)),
+        ("max_temp".to_owned(), serde_json::json!(35.0)),
+        ("target_temp_step".to_owned(), serde_json::json!(0.5)),
+        ("temperature_unit".to_owned(), serde_json::json!("°C")),
+        ("current_humidity".to_owned(), serde_json::json!(48)),
+        ("hvac_action".to_owned(), serde_json::json!("heating")),
+        ("hvac_modes".to_owned(), serde_json::json!(["off", "heat"])),
+        (
+            "preset_modes".to_owned(),
+            serde_json::json!(["none", "eco"]),
+        ),
+        ("preset_mode".to_owned(), serde_json::json!("eco")),
+    ]);
+    state
+}
+
+fn preview_media_state() -> HaEntityState {
+    let mut state = preview_state(
+        "media_player.living_room",
+        "playing",
+        "Wohnzimmer Audio",
+        "mdi:speaker",
+        None,
+        None,
+    );
+    state.attributes.extend([
+        ("supported_features".to_owned(), serde_json::json!(16_909)),
+        ("media_title".to_owned(), serde_json::json!("Blue Train")),
+        (
+            "media_artist".to_owned(),
+            serde_json::json!("John Coltrane"),
+        ),
+        ("media_duration".to_owned(), serde_json::json!(240)),
+        ("media_position".to_owned(), serde_json::json!(75)),
+        ("volume_level".to_owned(), serde_json::json!(0.42)),
+        ("is_volume_muted".to_owned(), serde_json::json!(false)),
+    ]);
+    state
 }
 
 fn preview_entity(entity_id: &str, area_id: Option<&str>) -> EntityRegistryEntry {
@@ -3855,6 +4273,7 @@ fn preview_state(
         state: value.into(),
         attributes,
         last_updated: Some("2026-11-05T12:00:00+00:00".into()),
+        last_changed: Some("2026-11-05T12:00:00+00:00".into()),
     }
 }
 

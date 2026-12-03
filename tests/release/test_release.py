@@ -227,6 +227,12 @@ class WorkflowTests(unittest.TestCase):
         used = re.search(r"--partition-layout (\S+)", workflow)
         self.assertIsNotNone(used)
         self.assertEqual(used.group(1), layout.group(1))
+        core = self.read("crates/app-core/src/ota.rs")
+        declared = re.search(r'PARTITION_LAYOUT: &str = "([^"]+)"', core)
+        self.assertIsNotNone(declared)
+        self.assertEqual(declared.group(1), layout.group(1))
+        confirm = json.loads(self.read("protocol/fixtures/confirm-messages.json"))
+        self.assertIn(layout.group(1), json.dumps(confirm))
 
     def test_release_version_reaches_the_firmware_build(self):
         release_workflow = self.read(".github/workflows/release.yml")

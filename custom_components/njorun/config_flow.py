@@ -27,6 +27,8 @@ from homeassistant.helpers.selector import (
     BooleanSelector,
     EntitySelector,
     EntitySelectorConfig,
+    FileSelector,
+    FileSelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -40,11 +42,28 @@ from homeassistant.helpers.selector import (
 )
 
 from .const import DOMAIN
-from .model import CHOICES, DEFAULTS, RANGES, ROOM_ICONS, options_menu
+from .model import (
+    CHOICES,
+    DEFAULTS,
+    NOTIFICATION_AUDIO_FIELDS,
+    NOTIFICATION_AUDIO_MODES,
+    NOTIFICATION_AUDIO_RANGES,
+    NOTIFICATION_AUDIO_SEVERITIES,
+    NOTIFICATION_AUDIO_SOUNDS,
+    RANGES,
+    ROOM_ICONS,
+    options_menu,
+)
 from .network import NetworkError, ip_from_text
 from .runtime import NjorunRuntime, RuntimeError
 
-_ADVANCED_KEYS = ("favorites", "room_order", "entity_order", "excluded_entities")
+_ADVANCED_KEYS = (
+    "favorites",
+    "room_order",
+    "entity_order",
+    "excluded_entities",
+    "notification_audio",
+)
 _MAP_KEYS = ("entity_names", "room_names", "room_icons")
 # The profile choice that creates a profile for one tablet; no profile ID looks like this.
 NEW_PROFILE = "new-profile-for-this-tablet"
@@ -69,12 +88,14 @@ _SETTING_LABELS = {
         "njorun": "Njörun Teal",
         "graphite": "Graphite",
         "warm": "Warm",
+        "orange": "Orange",
         "porcelain": "Porcelain",
     },
     "dark_color_scheme": {
         "njorun": "Njörun Teal",
         "graphite": "Graphite",
         "warm": "Ember",
+        "orange": "Orange",
         "porcelain": "Ink",
     },
     "language": {"en": "English", "de": "German"},
@@ -93,14 +114,54 @@ _SETTING_LABELS_DE = {
         "njorun": "Njörun Petrol",
         "graphite": "Graphit",
         "warm": "Warm",
+        "orange": "Orange",
         "porcelain": "Porzellan",
     },
     "dark_color_scheme": {
         "njorun": "Njörun Petrol",
         "graphite": "Graphit",
         "warm": "Glut",
+        "orange": "Orange",
         "porcelain": "Tinte",
     },
+}
+_AUDIO_SEVERITY_LABELS = {
+    "info": "Info",
+    "success": "Success",
+    "warning": "Warning",
+    "error": "Error",
+    "alarm": "Alarm",
+}
+_AUDIO_SEVERITY_LABELS_DE = {
+    "info": "Info",
+    "success": "Erfolg",
+    "warning": "Warnung",
+    "error": "Fehler",
+    "alarm": "Alarm",
+}
+_AUDIO_MODE_LABELS = {
+    "mute": "Muted",
+    "once": "Once",
+    "interval_until_read": "Repeat until read",
+}
+_AUDIO_MODE_LABELS_DE = {
+    "mute": "Stumm",
+    "once": "Einmal",
+    "interval_until_read": "Bis zum Lesen wiederholen",
+}
+_AUDIO_SOUND_LABELS = {
+    "chime": "Chime",
+    "success": "Success",
+    "warning": "Warning",
+    "error": "Error",
+    "alarm": "Alarm",
+}
+_AUDIO_SOUND_LABELS_DE = {
+    "chime": "Klang",
+    "success": "Erfolg",
+    "warning": "Warnung",
+    "error": "Fehler",
+    "alarm": "Alarm",
 }
 _ROOM_ICON_LABELS = {
     "home": "Home",
@@ -134,6 +195,7 @@ class NjorunConfigFlow(ConfigFlow, domain=DOMAIN):
 
         Profiles are an advanced concept (settings several tablets share), so setup asks
         nothing: a default profile is created and tablets start in it.
+        Guard the integration entry here so tablet discovery can still open approval flows.
         """
         await self.async_set_unique_id(DOMAIN)
         self._abort_if_unique_id_configured()
@@ -232,11 +294,176 @@ class NjorunOptionsFlow(OptionsFlow):
         except RuntimeError:
             return self.async_abort(reason="unknown")
         profiles = len(runtime.configuration.profiles)
+        sounds_available = getattr(runtime, "sound_library", None) is not None
         return self.async_show_menu(
             step_id="init",
-            menu_options=options_menu(profiles, len(runtime.network_tablets())),
+            menu_options=options_menu(
+                profiles, len(runtime.network_tablets()), sounds_available
+            ),
             description_placeholders={"profiles": str(profiles)},
         )
+
+    async def async_step_notification_sounds(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Offer upload and management of custom sounds stored in Home Assistant."""
+        runtime = _runtime_for_flow(self.hass, self.config_entry)
+        library = getattr(runtime, "sound_library", None)
+        if library is None:
+            return self.async_abort(reason="unknown")
+        custom_sounds = _custom_sound_ids(library)
+        menu_options = ["upload_notification_sound"]
+        if custom_sounds:
+            menu_options.append("manage_notification_sound")
+        return self.async_show_menu(
+            step_id="notification_sounds", menu_options=menu_options
+        )
+
+    async def async_step_upload_notification_sound(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Upload and normalize one custom sound through the runtime sound library."""
+        runtime = _runtime_for_flow(self.hass, self.config_entry)
+        library = getattr(runtime, "sound_library", None)
+        if library is None:
+            return self.async_abort(reason="unknown")
+        schema = probatio.Schema(
+            {
+                probatio.Required("file_id"): FileSelector(
+                    FileSelectorConfig(accept="audio/*")
+                ),
+                probatio.Required("name"): TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.TEXT)
+                ),
+            }
+        )
+        if user_input is None:
+            return self.async_show_form(
+                step_id="upload_notification_sound", data_schema=schema
+            )
+        try:
+            await library.upload(user_input["file_id"], user_input["name"])
+        except (ValueError, RuntimeError):
+            return self.async_show_form(
+                step_id="upload_notification_sound",
+                data_schema=schema,
+                errors={"base": "invalid_notification_sound"},
+            )
+        return self.async_create_entry(title="", data=self.config_entry.options)
+
+    async def async_step_manage_notification_sound(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose an uploaded sound to rename, preview, or remove."""
+        runtime = _runtime_for_flow(self.hass, self.config_entry)
+        library = getattr(runtime, "sound_library", None)
+        if library is None:
+            return self.async_abort(reason="unknown")
+        options = _custom_sound_options(library)
+        if not options:
+            return self.async_abort(reason="no_custom_sounds")
+        if user_input is not None:
+            self._sound_id = user_input["sound_id"]
+            return await self.async_step_notification_sound()
+        return self.async_show_form(
+            step_id="manage_notification_sound",
+            data_schema=probatio.Schema(
+                {probatio.Required("sound_id"): _record_selector(options)}
+            ),
+        )
+
+    async def async_step_notification_sound(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Select the operation for one uploaded sound and give its preview link."""
+        runtime = _runtime_for_flow(self.hass, self.config_entry)
+        library = getattr(runtime, "sound_library", None)
+        if library is None or getattr(self, "_sound_id", None) not in _custom_sound_ids(library):
+            return self.async_abort(reason="unknown")
+        labels = library.labels()
+        label = labels.get(f"custom:{self._sound_id}", self._sound_id)
+        if user_input is not None:
+            if user_input["action"] == "rename":
+                return await self.async_step_rename_notification_sound()
+            return await self.async_step_delete_notification_sound()
+        return self.async_show_form(
+            step_id="notification_sound",
+            data_schema=probatio.Schema(
+                {
+                    probatio.Required("action"): _record_selector(
+                        [
+                            SelectOptionDict(value="rename", label="Rename"),
+                            SelectOptionDict(value="delete", label="Delete"),
+                        ]
+                    )
+                }
+            ),
+            description_placeholders={
+                "sound_name": label,
+                "preview_url": library.preview_url(self._sound_id),
+            },
+        )
+
+    async def async_step_rename_notification_sound(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        runtime = _runtime_for_flow(self.hass, self.config_entry)
+        library = getattr(runtime, "sound_library", None)
+        if library is None:
+            return self.async_abort(reason="unknown")
+        schema = probatio.Schema(
+            {probatio.Required("name"): TextSelector(TextSelectorConfig())}
+        )
+        if user_input is None:
+            return self.async_show_form(
+                step_id="rename_notification_sound", data_schema=schema
+            )
+        try:
+            await library.rename(self._sound_id, user_input["name"])
+        except (ValueError, RuntimeError):
+            return self.async_show_form(
+                step_id="rename_notification_sound",
+                data_schema=schema,
+                errors={"base": "invalid_notification_sound"},
+            )
+        return self.async_create_entry(title="", data=self.config_entry.options)
+
+    async def async_step_delete_notification_sound(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        runtime = _runtime_for_flow(self.hass, self.config_entry)
+        library = getattr(runtime, "sound_library", None)
+        if library is None:
+            return self.async_abort(reason="unknown")
+        schema = probatio.Schema(
+            {probatio.Required("confirm", default=False): BooleanSelector()}
+        )
+        if user_input is None:
+            return self.async_show_form(
+                step_id="delete_notification_sound",
+                data_schema=schema,
+                description_placeholders={
+                    "sound_name": library.labels().get(
+                        f"custom:{self._sound_id}", self._sound_id
+                    )
+                },
+            )
+        if not user_input["confirm"]:
+            return self.async_abort(reason="sound_delete_cancelled")
+        try:
+            await library.delete(self._sound_id)
+        except (ValueError, RuntimeError):
+            return self.async_show_form(
+                step_id="delete_notification_sound",
+                data_schema=schema,
+                errors={"base": "notification_sound_in_use"},
+                description_placeholders={
+                    "sound_name": library.labels().get(
+                        f"custom:{self._sound_id}", self._sound_id
+                    )
+                },
+            )
+        return self.async_create_entry(title="", data=self.config_entry.options)
 
     async def async_step_add_profile(
         self, user_input: dict[str, Any] | None = None
@@ -248,6 +475,10 @@ class NjorunOptionsFlow(OptionsFlow):
             required=True,
             include_name=True,
             german=runtime.hass.config.language.lower().startswith("de"),
+            sound_options=_notification_audio_sound_options(
+                runtime, DEFAULTS["notification_audio"],
+                german=runtime.hass.config.language.lower().startswith("de"),
+            ),
         )
         if user_input is None:
             self._expected_revision = runtime.configuration.revision
@@ -255,6 +486,7 @@ class NjorunOptionsFlow(OptionsFlow):
         try:
             profile_name = user_input.pop("name")
             settings = _collect_settings(user_input, DEFAULTS, runtime.hass)
+            _validate_notification_audio_sounds(runtime, settings["notification_audio"])
             profile_id = _profile_id(profile_name)
             await runtime.async_configure(
                 {
@@ -310,6 +542,10 @@ class NjorunOptionsFlow(OptionsFlow):
             profile["settings"],
             required=True,
             german=runtime.hass.config.language.lower().startswith("de"),
+            sound_options=_notification_audio_sound_options(
+                runtime, profile["settings"]["notification_audio"],
+                german=runtime.hass.config.language.lower().startswith("de"),
+            ),
         )
         if user_input is None:
             self._expected_revision = runtime.configuration.revision
@@ -320,6 +556,7 @@ class NjorunOptionsFlow(OptionsFlow):
             )
         try:
             patch = _collect_settings(user_input, profile["settings"], runtime.hass)
+            _validate_notification_audio_sounds(runtime, patch["notification_audio"])
             await runtime.async_configure(
                 {
                     "operation": "edit_profile",
@@ -811,6 +1048,7 @@ def _settings_schema(
     required: bool,
     include_name: bool = False,
     german: bool = False,
+    sound_options: list[SelectOptionDict] | None = None,
 ) -> probatio.Schema:
     """Build native settings and ordered entity/area selectors for a profile."""
     fields: dict[Any, Any] = {}
@@ -851,8 +1089,60 @@ def _settings_schema(
             fields[marker] = TextSelector(
                 TextSelectorConfig(type=TextSelectorType.TEXT)
             )
+        elif key == "intercom_camera":
+            # A preset is only a suggestion. An empty default is rejected by
+            # EntitySelector, and a real default would undo clearing the field.
+            camera = current.get(key)
+            marker = probatio.Optional(
+                key, description={"suggested_value": camera} if camera else None
+            )
+            fields[marker] = EntitySelector(EntitySelectorConfig(domain="camera"))
         elif type(DEFAULTS.get(key)) is bool:
             fields[marker] = BooleanSelector()
+    if required or "notification_audio" in current:
+        audio = current.get("notification_audio", DEFAULTS["notification_audio"])
+        sound_options = sound_options or _notification_audio_sound_options(
+            None, audio, german=german
+        )
+        german_labels = german
+        for severity in NOTIFICATION_AUDIO_SEVERITIES:
+            for audio_field in NOTIFICATION_AUDIO_FIELDS:
+                key = f"notification_audio_{severity}_{audio_field}"
+                default = audio[severity][audio_field]
+                marker = (
+                    probatio.Required(key, default=default)
+                    if required or "notification_audio" in current
+                    else probatio.Optional(key)
+                )
+                if audio_field == "mode":
+                    choices = NOTIFICATION_AUDIO_MODES
+                    labels = _AUDIO_MODE_LABELS_DE if german_labels else _AUDIO_MODE_LABELS
+                    fields[marker] = SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(value=value, label=labels[value])
+                                for value in choices
+                            ],
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    )
+                elif audio_field == "sound":
+                    fields[marker] = SelectSelector(
+                        SelectSelectorConfig(
+                            options=sound_options,
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    )
+                else:
+                    low, high = NOTIFICATION_AUDIO_RANGES[audio_field]
+                    fields[marker] = NumberSelector(
+                        NumberSelectorConfig(
+                            min=low,
+                            max=high,
+                            step=1,
+                            mode=NumberSelectorMode.BOX,
+                        )
+                    )
     for key in ("favorites", "room_order", "entity_order", "excluded_entities"):
         if not required and key not in current:
             continue
@@ -877,6 +1167,71 @@ def _settings_schema(
     return probatio.Schema(fields)
 
 
+def _custom_sound_ids(library: Any) -> list[str]:
+    """Return raw custom IDs from the library's option catalogue."""
+    if library is None:
+        return []
+    sound_ids = library.options()
+    result = set()
+    for sound_id in sound_ids:
+        if not isinstance(sound_id, str) or sound_id in NOTIFICATION_AUDIO_SOUNDS:
+            continue
+        raw_id = sound_id.removeprefix("custom:")
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,48}", raw_id):
+            result.add(raw_id)
+    return sorted(result)
+
+
+def _custom_sound_options(library: Any) -> list[SelectOptionDict]:
+    labels = library.labels()
+    return [
+        SelectOptionDict(
+            value=sound_id,
+            label=labels.get(sound_id, labels.get(f"custom:{sound_id}", sound_id)),
+        )
+        for sound_id in _custom_sound_ids(library)
+    ]
+
+
+def _validate_notification_audio_sounds(
+    runtime: Any, profiles: dict[str, Any]
+) -> None:
+    """Ensure custom profile references still exist in the Home Assistant library."""
+    custom_ids = set(_custom_sound_ids(getattr(runtime, "sound_library", None)))
+    for profile in profiles.values():
+        sound_id = profile.get("sound") if isinstance(profile, dict) else None
+        if isinstance(sound_id, str) and sound_id.startswith("custom:"):
+            if sound_id.removeprefix("custom:") not in custom_ids:
+                raise ValueError("Unknown custom notification sound")
+
+
+def _notification_audio_sound_options(
+    runtime: Any | None,
+    current_audio: dict[str, Any],
+    *,
+    german: bool,
+) -> list[SelectOptionDict]:
+    """Build built-in and installed custom sound choices with stable stored values."""
+    labels = _AUDIO_SOUND_LABELS_DE if german else _AUDIO_SOUND_LABELS
+    options = [
+        SelectOptionDict(value=sound_id, label=labels[sound_id])
+        for sound_id in NOTIFICATION_AUDIO_SOUNDS
+    ]
+    library = getattr(runtime, "sound_library", None) if runtime is not None else None
+    custom_ids = set(_custom_sound_ids(library)) if library is not None else set()
+    if isinstance(current_audio, dict):
+        for profile in current_audio.values():
+            sound_id = profile.get("sound") if isinstance(profile, dict) else None
+            if isinstance(sound_id, str) and sound_id.startswith("custom:"):
+                custom_ids.add(sound_id.removeprefix("custom:"))
+    custom_labels = library.labels() if library is not None else {}
+    for custom_id in sorted(custom_ids, key=lambda item: item.casefold()):
+        stored_id = f"custom:{custom_id}"
+        label = custom_labels.get(custom_id, custom_labels.get(stored_id, custom_id))
+        options.append(SelectOptionDict(value=stored_id, label=label))
+    return options
+
+
 def _collect_settings(
     user_input: dict[str, Any], current: dict[str, Any], hass: Any | None = None
 ) -> dict[str, Any]:
@@ -889,6 +1244,25 @@ def _collect_settings(
         if key in RANGES and isinstance(value, float) and value.is_integer():
             value = int(value)
         result[key] = value
+    if "notification_audio" in current or any(
+        key.startswith("notification_audio_") for key in user_input
+    ):
+        audio = {
+            severity: dict(profile)
+            for severity, profile in current.get(
+                "notification_audio", DEFAULTS["notification_audio"]
+            ).items()
+        }
+        for severity in NOTIFICATION_AUDIO_SEVERITIES:
+            for audio_field in NOTIFICATION_AUDIO_FIELDS:
+                key = f"notification_audio_{severity}_{audio_field}"
+                if key not in user_input or user_input[key] is None:
+                    continue
+                value = user_input[key]
+                if audio_field in NOTIFICATION_AUDIO_RANGES and isinstance(value, float) and value.is_integer():
+                    value = int(value)
+                audio[severity][audio_field] = value
+        result["notification_audio"] = audio
     if "advanced_settings_json" in user_input:
         # Older open forms submitted one JSON object. Keep accepting that shape for imports
         # and in-flight forms, but no longer expose it in the normal UI.
@@ -897,6 +1271,9 @@ def _collect_settings(
             raise ValueError("Invalid advanced settings")
         result.update(advanced)
         return result
+
+    if "intercom_camera" not in user_input or user_input["intercom_camera"] is None:
+        result["intercom_camera"] = ""
 
     for key in ("favorites", "excluded_entities", "room_order"):
         if key not in user_input:

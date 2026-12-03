@@ -16,6 +16,7 @@
 #include "arpa/inet.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
+#include "driver/i2s_std.h"
 #include "driver/ledc.h"
 #include "driver/usb_serial_jtag.h"
 #include <sys/time.h>
@@ -23,6 +24,8 @@
 #include "esp_cache.h"
 #include "esp_check.h"
 #include "esp_crt_bundle.h"
+#include "esp_codec_dev.h"
+#include "esp_codec_dev_defaults.h"
 #include "esp_http_client.h"
 #include "esp_io_expander.h"
 #include "esp_lcd_jd9365_8.h"
@@ -32,6 +35,7 @@
 #include "esp_lcd_touch.h"
 #include "esp_lcd_touch_gsl3670.h"
 #include "esp_ldo_regulator.h"
+#include "esp_littlefs.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
@@ -48,6 +52,8 @@
 #include "esp_system.h"
 #include "esp_websocket_client.h"
 #include "esp_wifi.h"
+#include "es7210_adc.h"
+#include "es8311_codec.h"
 #include "freertos/FreeRTOS.h"
 #include <errno.h>
 #include <stdarg.h>
@@ -63,6 +69,8 @@
 #include "soc/soc.h"
 
 static const char *TAG = "njorun_d1001";
+static const char *ASSET_PARTITION_LABEL = "reserve";
+static const char *ASSET_MOUNT_PATH = "/assets";
 
 enum {
     I2C0_SDA = 37,
@@ -82,6 +90,17 @@ enum {
     EXP_POWER_HOLD = 1U << 8,
     EXP_CAMERA_RESET = 1U << 9,
     EXP_TOUCH_RESET = 1U << 12,
+    /* Seeed's EN_PA/EXP_GPO11 is PCA9535 port 1, bit 3 (global bit 11). */
+    EXP_SPEAKER_AMPLIFIER = 1U << 11,
+    AUDIO_SAMPLE_RATE = 16000,
+    AUDIO_OUTPUT_MCLK = 33,
+    AUDIO_OUTPUT_BCLK = 32,
+    AUDIO_OUTPUT_WS = 31,
+    AUDIO_OUTPUT_DATA = 30,
+    AUDIO_INPUT_MCLK = 29,
+    AUDIO_INPUT_BCLK = 28,
+    AUDIO_INPUT_WS = 27,
+    AUDIO_INPUT_DATA = 26,
 };
 
 static i2c_master_bus_handle_t s_touch_i2c_bus;
@@ -105,6 +124,21 @@ static esp_netif_t *s_wifi_netif;
 static esp_netif_t *s_eth_netif; /* NULL unless CONFIG_NJORUN_ETHERNET is built and started */
 static EventGroupHandle_t s_wifi_events;
 static bool s_sntp_initialized;
+static SemaphoreHandle_t s_expander_lock;
+static SemaphoreHandle_t s_audio_lock;
+static i2s_chan_handle_t s_audio_output_channel;
+static i2s_chan_handle_t s_audio_input_channel;
+static esp_codec_dev_handle_t s_audio_output_codec;
+static esp_codec_dev_handle_t s_audio_input_codec;
+static bool s_audio_initialized;
+static bool s_audio_input_enabled;
+static bool s_audio_output_enabled;
+static bool s_audio_output_muted = true;
+static uint8_t s_audio_output_volume = 60;
+static int8_t s_audio_input_gain_db = 24;
+static uint8_t s_audio_activity = NJORUN_D1001_AUDIO_IDLE;
+static bool s_asset_storage_available;
+static uint8_t s_asset_scan_buffer[4096];
 
 enum {
     WIFI_CONNECTED_BIT = BIT0,
@@ -159,6 +193,20 @@ static esp_err_t expander_commit(void)
     return expander_write_pair(PCA9535_OUTPUT_0, s_expander_outputs);
 }
 
+static esp_err_t expander_update(uint16_t set_bits, uint16_t clear_bits)
+{
+    if (s_expander == NULL || s_expander_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_expander_lock, pdMS_TO_TICKS(250)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    s_expander_outputs = (uint16_t)((s_expander_outputs | set_bits) & ~clear_bits);
+    const esp_err_t result = expander_commit();
+    xSemaphoreGive(s_expander_lock);
+    return result;
+}
+
 static esp_err_t adapter_read_input(esp_io_expander_handle_t handle, uint32_t *value)
 {
     (void)handle;
@@ -174,8 +222,14 @@ static esp_err_t adapter_read_input(esp_io_expander_handle_t handle, uint32_t *v
 static esp_err_t adapter_write_output(esp_io_expander_handle_t handle, uint32_t value)
 {
     (void)handle;
+    if (s_expander_lock == NULL
+        || xSemaphoreTake(s_expander_lock, pdMS_TO_TICKS(250)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
     s_expander_outputs = (uint16_t)value;
-    return expander_commit();
+    const esp_err_t result = expander_commit();
+    xSemaphoreGive(s_expander_lock);
+    return result;
 }
 
 static esp_err_t adapter_read_output(esp_io_expander_handle_t handle, uint32_t *value)
@@ -355,6 +409,8 @@ static esp_err_t power_init(void)
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,
     };
+    s_expander_lock = xSemaphoreCreateMutex();
+    ESP_RETURN_ON_FALSE(s_expander_lock != NULL, ESP_ERR_NO_MEM, TAG, "expander lock failed");
     ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus_config, &s_i2c_bus), TAG, "I2C1 init failed");
 
     const i2c_device_config_t expander_config = {
@@ -380,32 +436,30 @@ static esp_err_t power_init(void)
     );
     vTaskDelay(pdMS_TO_TICKS(50));
 
-    s_expander_outputs |= EXP_LCD_POWER | EXP_LCD_BACKLIGHT_ENABLE;
-    ESP_RETURN_ON_ERROR(expander_commit(), TAG, "LCD rail enable failed");
+    ESP_RETURN_ON_ERROR(
+        expander_update(EXP_LCD_POWER | EXP_LCD_BACKLIGHT_ENABLE, 0),
+        TAG,
+        "LCD rail enable failed"
+    );
     vTaskDelay(pdMS_TO_TICKS(50));
 
-    s_expander_outputs |= EXP_LCD_RESET;
-    ESP_RETURN_ON_ERROR(expander_commit(), TAG, "LCD reset release failed");
+    ESP_RETURN_ON_ERROR(expander_update(EXP_LCD_RESET, 0), TAG, "LCD reset release failed");
 
     /* The PCA9535 latches power up high on the reference firmware. Because
      * Njörun deliberately programs safe low latches first, release the
      * GSL3670's active-low reset explicitly before touch initialization. */
-    s_expander_outputs |= EXP_TOUCH_RESET;
-    ESP_RETURN_ON_ERROR(expander_commit(), TAG, "touch reset release failed");
+    ESP_RETURN_ON_ERROR(expander_update(EXP_TOUCH_RESET, 0), TAG, "touch reset release failed");
     vTaskDelay(pdMS_TO_TICKS(50));
     return ESP_OK;
 }
 
 static esp_err_t panel_hardware_reset(void)
 {
-    s_expander_outputs |= EXP_LCD_RESET;
-    ESP_RETURN_ON_ERROR(expander_commit(), TAG, "LCD reset high failed");
+    ESP_RETURN_ON_ERROR(expander_update(EXP_LCD_RESET, 0), TAG, "LCD reset high failed");
     vTaskDelay(pdMS_TO_TICKS(5));
-    s_expander_outputs &= (uint16_t)~EXP_LCD_RESET;
-    ESP_RETURN_ON_ERROR(expander_commit(), TAG, "LCD reset low failed");
+    ESP_RETURN_ON_ERROR(expander_update(0, EXP_LCD_RESET), TAG, "LCD reset low failed");
     vTaskDelay(pdMS_TO_TICKS(10));
-    s_expander_outputs |= EXP_LCD_RESET;
-    ESP_RETURN_ON_ERROR(expander_commit(), TAG, "LCD reset release failed");
+    ESP_RETURN_ON_ERROR(expander_update(EXP_LCD_RESET, 0), TAG, "LCD reset release failed");
     vTaskDelay(pdMS_TO_TICKS(120));
     return ESP_OK;
 }
@@ -635,6 +689,643 @@ esp_err_t njorun_d1001_touch_read(njorun_d1001_touch_point_t *point)
     return ESP_OK;
 }
 
+static esp_err_t codec_result(int result)
+{
+    return result == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
+}
+
+static esp_err_t audio_channel_init(
+    bool output,
+    i2s_chan_handle_t *channel,
+    const audio_codec_data_if_t **data_if
+)
+{
+    i2s_chan_config_t channel_config = I2S_CHANNEL_DEFAULT_CONFIG(
+        output ? I2S_NUM_0 : I2S_NUM_1,
+        I2S_ROLE_MASTER
+    );
+    channel_config.auto_clear = output;
+    ESP_RETURN_ON_ERROR(
+        i2s_new_channel(
+            &channel_config,
+            output ? channel : NULL,
+            output ? NULL : channel
+        ),
+        TAG,
+        "audio I2S channel allocation failed"
+    );
+    i2s_std_config_t standard = {
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(AUDIO_SAMPLE_RATE),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
+            I2S_DATA_BIT_WIDTH_16BIT,
+            I2S_SLOT_MODE_STEREO
+        ),
+        .gpio_cfg = {
+            .mclk = output ? AUDIO_OUTPUT_MCLK : AUDIO_INPUT_MCLK,
+            .bclk = output ? AUDIO_OUTPUT_BCLK : AUDIO_INPUT_BCLK,
+            .ws = output ? AUDIO_OUTPUT_WS : AUDIO_INPUT_WS,
+            .dout = output ? AUDIO_OUTPUT_DATA : I2S_GPIO_UNUSED,
+            .din = output ? I2S_GPIO_UNUSED : AUDIO_INPUT_DATA,
+            .invert_flags = {
+                .mclk_inv = false,
+                .bclk_inv = false,
+                .ws_inv = false,
+            },
+        },
+    };
+    standard.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
+    ESP_RETURN_ON_ERROR(
+        i2s_channel_init_std_mode(*channel, &standard),
+        TAG,
+        "audio I2S standard mode failed"
+    );
+    audio_codec_i2s_cfg_t data_config = {
+        .port = output ? I2S_NUM_0 : I2S_NUM_1,
+        .rx_handle = output ? NULL : *channel,
+        .tx_handle = output ? *channel : NULL,
+    };
+    *data_if = audio_codec_new_i2s_data(&data_config);
+    ESP_RETURN_ON_FALSE(*data_if != NULL, ESP_ERR_NO_MEM, TAG, "audio data interface failed");
+    return ESP_OK;
+}
+
+esp_err_t njorun_d1001_audio_init(void)
+{
+    if (s_audio_initialized) {
+        return ESP_OK;
+    }
+    if (s_i2c_bus == NULL || s_expander == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_audio_lock = xSemaphoreCreateMutex();
+    ESP_RETURN_ON_FALSE(s_audio_lock != NULL, ESP_ERR_NO_MEM, TAG, "audio lock failed");
+
+    const audio_codec_data_if_t *output_data = NULL;
+    const audio_codec_data_if_t *input_data = NULL;
+    const audio_codec_ctrl_if_t *output_control = NULL;
+    const audio_codec_ctrl_if_t *input_control = NULL;
+    const audio_codec_gpio_if_t *gpio = NULL;
+    const audio_codec_if_t *output_codec = NULL;
+    const audio_codec_if_t *input_codec = NULL;
+    bool output_open = false;
+    bool input_open = false;
+
+    esp_err_t result = audio_channel_init(
+        true,
+        &s_audio_output_channel,
+        &output_data
+    );
+    if (result != ESP_OK) {
+        goto fail;
+    }
+    result = audio_channel_init(false, &s_audio_input_channel, &input_data);
+    if (result != ESP_OK) {
+        goto fail;
+    }
+
+    audio_codec_i2c_cfg_t control_config = {
+        .port = 1,
+        .addr = ES8311_CODEC_DEFAULT_ADDR,
+        .bus_handle = s_i2c_bus,
+        .clock_speed_hz = 400000,
+    };
+    output_control = audio_codec_new_i2c_ctrl(&control_config);
+    if (output_control == NULL) {
+        result = ESP_FAIL;
+        goto fail;
+    }
+    control_config.addr = ES7210_CODEC_DEFAULT_ADDR;
+    input_control = audio_codec_new_i2c_ctrl(&control_config);
+    if (input_control == NULL) {
+        result = ESP_FAIL;
+        goto fail;
+    }
+    gpio = audio_codec_new_gpio();
+    if (gpio == NULL) {
+        result = ESP_ERR_NO_MEM;
+        goto fail;
+    }
+
+    es8311_codec_cfg_t output_config = {
+        .ctrl_if = output_control,
+        .gpio_if = gpio,
+        .codec_mode = ESP_CODEC_DEV_WORK_MODE_DAC,
+        .pa_pin = -1,
+        .master_mode = false,
+        .use_mclk = true,
+        .mclk_div = 256,
+    };
+    output_codec = es8311_codec_new(&output_config);
+    if (output_codec == NULL) {
+        result = ESP_FAIL;
+        goto fail;
+    }
+    es7210_codec_cfg_t input_config = {
+        .ctrl_if = input_control,
+        .master_mode = false,
+        .mic_selected = ES7210_SEL_MIC1 | ES7210_SEL_MIC2,
+        .mclk_src = ES7210_MCLK_FROM_PAD,
+        .mclk_div = 256,
+    };
+    input_codec = es7210_codec_new(&input_config);
+    if (input_codec == NULL) {
+        result = ESP_FAIL;
+        goto fail;
+    }
+
+    esp_codec_dev_cfg_t device_config = {
+        .dev_type = ESP_CODEC_DEV_TYPE_OUT,
+        .codec_if = output_codec,
+        .data_if = output_data,
+    };
+    s_audio_output_codec = esp_codec_dev_new(&device_config);
+    if (s_audio_output_codec == NULL) {
+        result = ESP_ERR_NO_MEM;
+        goto fail;
+    }
+    device_config.dev_type = ESP_CODEC_DEV_TYPE_IN;
+    device_config.codec_if = input_codec;
+    device_config.data_if = input_data;
+    s_audio_input_codec = esp_codec_dev_new(&device_config);
+    if (s_audio_input_codec == NULL) {
+        result = ESP_ERR_NO_MEM;
+        goto fail;
+    }
+
+    esp_codec_dev_sample_info_t format = {
+        .sample_rate = AUDIO_SAMPLE_RATE,
+        .channel = 2,
+        .bits_per_sample = 16,
+    };
+    result = codec_result(esp_codec_dev_open(s_audio_output_codec, &format));
+    if (result != ESP_OK) {
+        goto fail;
+    }
+    output_open = true;
+    result = codec_result(esp_codec_dev_open(s_audio_input_codec, &format));
+    if (result != ESP_OK) {
+        goto fail;
+    }
+    input_open = true;
+    result = codec_result(esp_codec_dev_set_out_vol(
+        s_audio_output_codec,
+        s_audio_output_volume
+    ));
+    if (result != ESP_OK) {
+        goto fail;
+    }
+    result = codec_result(esp_codec_dev_set_out_mute(s_audio_output_codec, true));
+    if (result != ESP_OK) {
+        goto fail;
+    }
+    result = codec_result(esp_codec_dev_set_in_gain(
+        s_audio_input_codec,
+        (float)s_audio_input_gain_db
+    ));
+    if (result != ESP_OK) {
+        goto fail;
+    }
+    /* esp_codec_dev_open enables each I2S data interface. The privacy and output gates must
+     * nevertheless start closed; enabling an already enabled ESP-IDF channel returns
+     * ESP_ERR_INVALID_STATE. */
+    result = i2s_channel_disable(s_audio_input_channel);
+    if (result != ESP_OK) {
+        ESP_LOGE(TAG, "audio input idle gate failed: %s", esp_err_to_name(result));
+        goto fail;
+    }
+    result = i2s_channel_disable(s_audio_output_channel);
+    if (result != ESP_OK) {
+        ESP_LOGE(TAG, "audio output idle gate failed: %s", esp_err_to_name(result));
+        goto fail;
+    }
+    result = expander_update(0, EXP_SPEAKER_AMPLIFIER);
+    if (result != ESP_OK) {
+        ESP_LOGE(TAG, "speaker amplifier idle gate failed: %s", esp_err_to_name(result));
+        goto fail;
+    }
+
+    s_audio_initialized = true;
+    s_audio_input_enabled = false;
+    s_audio_output_enabled = false;
+    s_audio_output_muted = true;
+    ESP_LOGI(TAG, "D1001 audio initialized: 16 kHz, 16-bit, dual microphone");
+    return ESP_OK;
+
+fail:
+    expander_update(0, EXP_SPEAKER_AMPLIFIER);
+    if (s_audio_input_channel != NULL) {
+        i2s_channel_disable(s_audio_input_channel);
+    }
+    if (s_audio_output_channel != NULL) {
+        i2s_channel_disable(s_audio_output_channel);
+    }
+    if (input_open) {
+        esp_codec_dev_close(s_audio_input_codec);
+    }
+    if (output_open) {
+        esp_codec_dev_close(s_audio_output_codec);
+    }
+    if (s_audio_input_codec != NULL) {
+        esp_codec_dev_delete(s_audio_input_codec);
+        s_audio_input_codec = NULL;
+    }
+    if (s_audio_output_codec != NULL) {
+        esp_codec_dev_delete(s_audio_output_codec);
+        s_audio_output_codec = NULL;
+    }
+    if (input_codec != NULL) {
+        audio_codec_delete_codec_if(input_codec);
+    }
+    if (output_codec != NULL) {
+        audio_codec_delete_codec_if(output_codec);
+    }
+    if (input_control != NULL) {
+        audio_codec_delete_ctrl_if(input_control);
+    }
+    if (output_control != NULL) {
+        audio_codec_delete_ctrl_if(output_control);
+    }
+    if (gpio != NULL) {
+        audio_codec_delete_gpio_if(gpio);
+    }
+    if (input_data != NULL) {
+        audio_codec_delete_data_if(input_data);
+    }
+    if (output_data != NULL) {
+        audio_codec_delete_data_if(output_data);
+    }
+    if (s_audio_input_channel != NULL) {
+        i2s_del_channel(s_audio_input_channel);
+        s_audio_input_channel = NULL;
+    }
+    if (s_audio_output_channel != NULL) {
+        i2s_del_channel(s_audio_output_channel);
+        s_audio_output_channel = NULL;
+    }
+    if (s_audio_lock != NULL) {
+        vSemaphoreDelete(s_audio_lock);
+        s_audio_lock = NULL;
+    }
+    return result;
+}
+
+esp_err_t njorun_d1001_audio_input_enable(bool enabled)
+{
+    if (!s_audio_initialized || s_audio_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_audio_lock, pdMS_TO_TICKS(250)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    esp_err_t result = ESP_OK;
+    if (enabled != s_audio_input_enabled) {
+        result = enabled
+            ? i2s_channel_enable(s_audio_input_channel)
+            : i2s_channel_disable(s_audio_input_channel);
+        if (result == ESP_OK) {
+            s_audio_input_enabled = enabled;
+        }
+    }
+    xSemaphoreGive(s_audio_lock);
+    return result;
+}
+
+/* The driver resets descriptor pointers on disable, but keeps the old bytes. */
+static esp_err_t audio_preload_silence(void)
+{
+    static const uint8_t silence[256];
+    i2s_chan_info_t info;
+    ESP_RETURN_ON_ERROR(
+        i2s_channel_get_info(s_audio_output_channel, &info),
+        TAG, "unable to read audio DMA size"
+    );
+    size_t remaining = info.total_dma_buf_size;
+    while (remaining > 0) {
+        const size_t chunk = remaining < sizeof(silence) ? remaining : sizeof(silence);
+        size_t loaded = 0;
+        ESP_RETURN_ON_ERROR(
+            i2s_channel_preload_data(s_audio_output_channel, silence, chunk, &loaded),
+            TAG, "unable to clear audio DMA buffer"
+        );
+        ESP_RETURN_ON_FALSE(loaded == chunk, ESP_FAIL, TAG, "short audio DMA preload");
+        remaining -= loaded;
+    }
+    return ESP_OK;
+}
+
+esp_err_t njorun_d1001_audio_output_enable(bool enabled)
+{
+    if (!s_audio_initialized || s_audio_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_audio_lock, pdMS_TO_TICKS(250)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    esp_err_t result = ESP_OK;
+    if (enabled != s_audio_output_enabled) {
+        if (enabled) {
+            result = audio_preload_silence();
+            if (result == ESP_OK) {
+                result = i2s_channel_enable(s_audio_output_channel);
+            }
+            if (result == ESP_OK) {
+                result = expander_update(EXP_SPEAKER_AMPLIFIER, 0);
+                if (result == ESP_OK) {
+                    result = codec_result(esp_codec_dev_set_out_mute(
+                        s_audio_output_codec,
+                        s_audio_output_muted
+                    ));
+                }
+                if (result != ESP_OK) {
+                    expander_update(0, EXP_SPEAKER_AMPLIFIER);
+                    i2s_channel_disable(s_audio_output_channel);
+                }
+            }
+            if (result == ESP_OK) {
+                s_audio_output_enabled = true;
+            }
+        } else {
+            result = codec_result(esp_codec_dev_set_out_mute(s_audio_output_codec, true));
+            const esp_err_t amplifier = expander_update(0, EXP_SPEAKER_AMPLIFIER);
+            const esp_err_t channel = i2s_channel_disable(s_audio_output_channel);
+            if (channel == ESP_OK) {
+                s_audio_output_enabled = false;
+            }
+            if (result == ESP_OK) {
+                result = amplifier == ESP_OK ? channel : amplifier;
+            }
+        }
+    }
+    xSemaphoreGive(s_audio_lock);
+    return result;
+}
+
+esp_err_t njorun_d1001_audio_output_flush(void)
+{
+    if (!s_audio_initialized || s_audio_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_audio_lock, pdMS_TO_TICKS(250)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    esp_err_t result = ESP_OK;
+    if (s_audio_output_enabled) {
+        result = i2s_channel_disable(s_audio_output_channel);
+        if (result == ESP_OK) {
+            result = audio_preload_silence();
+            if (result == ESP_OK) {
+                result = i2s_channel_enable(s_audio_output_channel);
+            }
+            if (result != ESP_OK) {
+                codec_result(esp_codec_dev_set_out_mute(s_audio_output_codec, true));
+                expander_update(0, EXP_SPEAKER_AMPLIFIER);
+                s_audio_output_enabled = false;
+            }
+        }
+    }
+    xSemaphoreGive(s_audio_lock);
+    return result;
+}
+
+esp_err_t njorun_d1001_audio_output_volume(uint8_t percent)
+{
+    if (!s_audio_initialized || percent > 100 || s_audio_lock == NULL) {
+        return percent > 100 ? ESP_ERR_INVALID_ARG : ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_audio_lock, pdMS_TO_TICKS(250)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    const esp_err_t result = codec_result(esp_codec_dev_set_out_vol(
+        s_audio_output_codec,
+        percent
+    ));
+    if (result == ESP_OK) {
+        s_audio_output_volume = percent;
+    }
+    xSemaphoreGive(s_audio_lock);
+    return result;
+}
+
+esp_err_t njorun_d1001_audio_output_mute(bool muted)
+{
+    if (!s_audio_initialized || s_audio_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_audio_lock, pdMS_TO_TICKS(250)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    const esp_err_t result = codec_result(esp_codec_dev_set_out_mute(
+        s_audio_output_codec,
+        muted || !s_audio_output_enabled
+    ));
+    if (result == ESP_OK) {
+        s_audio_output_muted = muted;
+    }
+    xSemaphoreGive(s_audio_lock);
+    return result;
+}
+
+esp_err_t njorun_d1001_audio_input_gain(int8_t gain_db)
+{
+    if (!s_audio_initialized || gain_db < 0 || gain_db > 37 || s_audio_lock == NULL) {
+        return (gain_db < 0 || gain_db > 37) ? ESP_ERR_INVALID_ARG : ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_audio_lock, pdMS_TO_TICKS(250)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    const esp_err_t result = codec_result(esp_codec_dev_set_in_gain(
+        s_audio_input_codec,
+        (float)gain_db
+    ));
+    if (result == ESP_OK) {
+        s_audio_input_gain_db = gain_db;
+    }
+    xSemaphoreGive(s_audio_lock);
+    return result;
+}
+
+esp_err_t njorun_d1001_audio_read(
+    void *samples,
+    size_t capacity,
+    size_t *bytes_read,
+    uint32_t timeout_ms
+)
+{
+    if (samples == NULL || bytes_read == NULL || capacity == 0 || capacity > 16384
+        || capacity % 4 != 0 || timeout_ms > 1000) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *bytes_read = 0;
+    if (!s_audio_initialized || !s_audio_input_enabled) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return i2s_channel_read(
+        s_audio_input_channel,
+        samples,
+        capacity,
+        bytes_read,
+        pdMS_TO_TICKS(timeout_ms)
+    );
+}
+
+esp_err_t njorun_d1001_audio_write(
+    void *samples,
+    size_t length,
+    size_t *bytes_written,
+    uint32_t timeout_ms
+)
+{
+    if (samples == NULL || bytes_written == NULL || length == 0 || length > 16384
+        || length % 4 != 0 || timeout_ms > 1000) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *bytes_written = 0;
+    if (!s_audio_initialized || !s_audio_output_enabled) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return i2s_channel_write(
+        s_audio_output_channel,
+        samples,
+        length,
+        bytes_written,
+        pdMS_TO_TICKS(timeout_ms)
+    );
+}
+
+esp_err_t njorun_d1001_audio_status(njorun_d1001_audio_status_t *status)
+{
+    if (status == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *status = (njorun_d1001_audio_status_t){
+        .initialized = s_audio_initialized,
+        .input_enabled = s_audio_input_enabled,
+        .output_enabled = s_audio_output_enabled,
+        .output_muted = s_audio_output_muted,
+        .output_volume = s_audio_output_volume,
+        .input_gain_db = s_audio_input_gain_db,
+        .activity = s_audio_activity,
+        .sample_rate = AUDIO_SAMPLE_RATE,
+        .channels = 2,
+        .bits_per_sample = 16,
+    };
+    return ESP_OK;
+}
+
+esp_err_t njorun_d1001_audio_activity(uint8_t activity)
+{
+    if (!s_audio_initialized || activity > NJORUN_D1001_AUDIO_EMERGENCY) {
+        return activity > NJORUN_D1001_AUDIO_EMERGENCY
+            ? ESP_ERR_INVALID_ARG
+            : ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_audio_lock, pdMS_TO_TICKS(250)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    s_audio_activity = activity;
+    xSemaphoreGive(s_audio_lock);
+    return ESP_OK;
+}
+
+static bool asset_partition_is_erased(const esp_partition_t *partition)
+{
+    if (partition == NULL) {
+        return false;
+    }
+    for (size_t offset = 0; offset < partition->size;) {
+        size_t chunk = partition->size - offset;
+        if (chunk > sizeof(s_asset_scan_buffer)) {
+            chunk = sizeof(s_asset_scan_buffer);
+        }
+        if (esp_partition_read(partition, offset, s_asset_scan_buffer, chunk) != ESP_OK) {
+            return false;
+        }
+        for (size_t i = 0; i < chunk; ++i) {
+            if (s_asset_scan_buffer[i] != 0xffU) {
+                return false;
+            }
+        }
+        offset += chunk;
+    }
+    return true;
+}
+
+esp_err_t njorun_d1001_asset_storage_init(bool initialize_migrated_partition)
+{
+    if (s_asset_storage_available) {
+        return ESP_OK;
+    }
+    const esp_partition_t *partition = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA,
+        ESP_PARTITION_SUBTYPE_ANY,
+        ASSET_PARTITION_LABEL
+    );
+    if (partition == NULL) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (partition->address != 0x1e20000U || partition->size != 0x1e0000U) {
+        ESP_LOGW(TAG, "Asset partition layout mismatch; full factory reflash required");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    const esp_vfs_littlefs_conf_t config = {
+        .base_path = ASSET_MOUNT_PATH,
+        .partition_label = ASSET_PARTITION_LABEL,
+        .format_if_mount_failed = false,
+        .read_only = false,
+        .dont_mount = false,
+        .grow_on_mount = false,
+    };
+    esp_err_t err = esp_vfs_littlefs_register(&config);
+    if (err == ESP_OK) {
+        s_asset_storage_available = true;
+        return ESP_OK;
+    }
+
+    if (!initialize_migrated_partition && !asset_partition_is_erased(partition)) {
+        ESP_LOGW(TAG, "Asset partition has data but did not mount; leaving it untouched");
+        return err;
+    }
+    err = esp_littlefs_format_partition(partition);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Blank asset partition format failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    err = esp_vfs_littlefs_register(&config);
+    if (err == ESP_OK) {
+        s_asset_storage_available = true;
+    }
+    return err;
+}
+
+bool njorun_d1001_asset_storage_available(void)
+{
+    return s_asset_storage_available;
+}
+
+esp_err_t njorun_d1001_asset_storage_info(uint32_t *total_bytes, uint32_t *used_bytes)
+{
+    if (total_bytes == NULL || used_bytes == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_asset_storage_available) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    size_t total = 0;
+    size_t used = 0;
+    esp_err_t err = esp_littlefs_info(ASSET_PARTITION_LABEL, &total, &used);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (total > UINT32_MAX || used > UINT32_MAX) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    *total_bytes = (uint32_t)total;
+    *used_bytes = (uint32_t)used;
+    return ESP_OK;
+}
+
 static bool i2c0_address_present(uint8_t address)
 {
     return s_touch_i2c_bus != NULL
@@ -643,29 +1334,26 @@ static bool i2c0_address_present(uint8_t address)
 
 static esp_err_t camera_power_on(void)
 {
-    s_expander_outputs |= EXP_CAMERA_POWER;
-    ESP_RETURN_ON_ERROR(expander_commit(), TAG, "camera rail enable failed");
+    ESP_RETURN_ON_ERROR(expander_update(EXP_CAMERA_POWER, 0), TAG, "camera rail enable failed");
     vTaskDelay(pdMS_TO_TICKS(50));
 
     /* Match Seeed's D1001 sequence: PWDN high, then a high-low-high reset pulse. */
-    s_expander_outputs |= EXP_CAMERA_PWDN | EXP_CAMERA_RESET;
-    ESP_RETURN_ON_ERROR(expander_commit(), TAG, "camera enable failed");
+    ESP_RETURN_ON_ERROR(
+        expander_update(EXP_CAMERA_PWDN | EXP_CAMERA_RESET, 0),
+        TAG,
+        "camera enable failed"
+    );
     vTaskDelay(pdMS_TO_TICKS(10));
-    s_expander_outputs &= (uint16_t)~EXP_CAMERA_RESET;
-    ESP_RETURN_ON_ERROR(expander_commit(), TAG, "camera reset low failed");
+    ESP_RETURN_ON_ERROR(expander_update(0, EXP_CAMERA_RESET), TAG, "camera reset low failed");
     vTaskDelay(pdMS_TO_TICKS(10));
-    s_expander_outputs |= EXP_CAMERA_RESET;
-    ESP_RETURN_ON_ERROR(expander_commit(), TAG, "camera reset release failed");
+    ESP_RETURN_ON_ERROR(expander_update(EXP_CAMERA_RESET, 0), TAG, "camera reset release failed");
     vTaskDelay(pdMS_TO_TICKS(50));
     return ESP_OK;
 }
 
 static esp_err_t camera_power_off(void)
 {
-    s_expander_outputs &= (uint16_t)~(
-        EXP_CAMERA_RESET | EXP_CAMERA_PWDN | EXP_CAMERA_POWER
-    );
-    return expander_commit();
+    return expander_update(0, EXP_CAMERA_RESET | EXP_CAMERA_PWDN | EXP_CAMERA_POWER);
 }
 
 enum {
@@ -3323,6 +4011,17 @@ esp_err_t njorun_d1001_ota_partitions(uint32_t *ota_count, uint32_t *slot_bytes)
         if (esp_partition_find_first(ESP_PARTITION_TYPE_APP, subtype, NULL) != NULL) {
             count++;
         }
+    }
+    const esp_partition_t *first = esp_partition_find_first(
+        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
+    const esp_partition_t *second = esp_partition_find_first(
+        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, NULL);
+    if (count != 2 || first == NULL || second == NULL
+        || first->address != 0x20000U || first->size != 0xf00000U
+        || second->address != 0xf20000U || second->size != 0xf00000U) {
+        *ota_count = 0;
+        *slot_bytes = 0;
+        return ESP_ERR_INVALID_STATE;
     }
     const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
     *ota_count = count;

@@ -10,22 +10,26 @@ use std::time::{Duration, Instant};
 
 use njorun_app_core::identity::TabletIdentity;
 use njorun_app_core::install::{
-    core_version, outcome_message, progress_message, result_message as install_result, Context,
-    InstallGate, Outcome, ProgressPacer, Stage,
+    Context, InstallGate, Outcome, ProgressPacer, Stage, core_version, outcome_message,
+    progress_message, result_message as install_result,
 };
 use njorun_app_core::live::{
-    result_message, Backlight, Command, CommandGate, Reason, ResetReason, Telemetry, TelemetryPacer,
+    AudioTelemetry, Backlight, Command, CommandGate, Reason, ResetReason, Telemetry,
+    TelemetryPacer, result_message,
 };
 use njorun_app_core::network_message::{accept_network, result_message as network_result};
+use njorun_app_core::notifications::delivery::{
+    NotificationDelivery, NotificationReceipt, NotificationSession,
+};
 use njorun_app_core::ota::{self, BootValidator, PendingInstall, Step};
 use njorun_app_core::settings::{
-    accept_configuration, rejected_message, AppliedSettings, Configuration, STORAGE_REFUSAL,
+    AppliedSettings, Configuration, STORAGE_REFUSAL, accept_configuration, rejected_message,
 };
 use njorun_management::{
-    announce_request, live_parts, network_offered, ota_offered, parse_announce, public_key,
-    refusals_offered, session_start_request, Announcement, Handshake, Session,
+    Announcement, Handshake, Session, announce_request, live_parts, network_offered, ota_offered,
+    parse_announce, public_key, refusals_offered, session_start_request,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::{board, network_apply, store};
 
@@ -59,6 +63,11 @@ struct Live {
     network: bool,
     /// Whether Home Assistant understands `rejected` (plan 006, O4).
     refusals: bool,
+    /// Validates notification commands and keeps their UI admissions tied to this session.
+    notifications: NotificationSession,
+    sounds: crate::sound_store::SoundTransfer,
+    last_asset_status: Option<Value>,
+    next_asset_check: Instant,
     installs: InstallGate,
 }
 
@@ -75,6 +84,12 @@ impl Live {
             ota,
             network,
             refusals,
+            notifications: NotificationSession::new(),
+            sounds: crate::sound_store::SoundTransfer::new(std::path::PathBuf::from(
+                crate::audio::ASSET_ROOT,
+            )),
+            last_asset_status: None,
+            next_asset_check: Instant::now(),
             installs: InstallGate::new(),
             gate: CommandGate::new(),
             pacer: TelemetryPacer::new(),
@@ -87,12 +102,22 @@ impl Live {
 
     fn telemetry(&self) -> Telemetry {
         Telemetry {
-            firmware_version: concat!(env!("CARGO_PKG_VERSION"), "-d1001").to_owned(),
+            firmware_version: option_env!("NJORUN_VERSION")
+                .unwrap_or(concat!(env!("CARGO_PKG_VERSION"), "-d1001"))
+                .to_owned(),
             uptime_s: u32::try_from(board::uptime_ms() / 1000).unwrap_or(u32::MAX),
             rssi_dbm: board::wifi_rssi(),
             free_heap: board::free_heap(),
             reset_reason: self.reset_reason,
             backlight: self.backlight,
+            audio: board::audio_status().map(|status| AudioTelemetry {
+                input_enabled: status.input_enabled,
+                output_enabled: status.output_enabled,
+                output_muted: status.output_muted,
+                output_volume: status.output_volume,
+                input_gain_db: status.input_gain_db,
+                activity: status.activity,
+            }),
         }
     }
 }
@@ -105,10 +130,34 @@ pub(crate) fn capabilities() -> Value {
         "orientations": ["portrait", "landscape", "portrait_flipped", "landscape_flipped"],
         "brightness": true,
         "camera_motion": true,
-        "live": ["wake", "backlight", "telemetry"],
+        "live": ["wake", "backlight", "telemetry", "notifications"],
         // The interfaces the network messages can set (plan 006). The D1001 has Wi-Fi only.
         "network": network_apply::interfaces(),
     });
+    if crate::audio::available() {
+        capabilities["notification_audio"] = json!(true);
+    }
+    if board::asset_storage_available() {
+        capabilities["asset_storage"] = json!(true);
+        capabilities["live"]
+            .as_array_mut()
+            .expect("live array")
+            .push(json!("sounds"));
+    }
+    if board::audio_status().is_some() {
+        capabilities["audio"] = json!({
+            "input_channels": 2,
+            "output_channels": 1,
+            "duplex": true,
+            "sample_rates": [16000],
+            "formats": ["pcm_s16le"],
+            "signals": ["doorbell", "emergency"],
+        });
+        capabilities["live"]
+            .as_array_mut()
+            .expect("live array")
+            .push(json!("audio"));
+    }
     // Reported only when the flashed partition table has two OTA slots (read at runtime) and the
     // built-in release keys are usable; other layouts update through the installer page.
     if let Some(device) = crate::ota::Device::probe() {
@@ -169,6 +218,9 @@ pub(crate) enum Handled {
     /// A live command that passed every check; the UI carries it out and the caller then
     /// reports the outcome with `command_done`.
     Live(Command),
+    /// A notification command that passed transport checks; the UI admits it and returns a
+    /// receipt with `notification_done`.
+    Notification(NotificationDelivery),
 }
 
 enum CallError {
@@ -347,13 +399,22 @@ impl Link {
         ha_public: &[u8; 32],
     ) -> Result<(Session, Vec<&'static str>, bool, bool, bool), CallError> {
         let local = |error: njorun_management::Error| CallError::Transport(error.to_string());
+        let mut reported = capabilities();
+        // Old integrations reject unknown live parts rather than ignoring them.
+        if call(next_id, json!({"type": "njorun/video/support"}))
+            .is_ok_and(|(_, result)| result["supported"] == true)
+        {
+            if let Some(parts) = reported["live"].as_array_mut() {
+                parts.push(json!("video"));
+            }
+        }
         let (_, start) = call(next_id, session_start_request(binding_id))?;
         let (handshake, request) =
             Handshake::begin(&start, binding_id, self.identity.private_key(), ha_public)
                 .map_err(local)?;
         let (_, response) = call(next_id, request)?;
         let (mut session, subscribe) = handshake
-            .finish(&response, Some(&capabilities()))
+            .finish(&response, Some(&reported))
             .map_err(local)?;
         let (subscription_id, result) = call(next_id, subscribe)?;
         session.attach(subscription_id);
@@ -366,6 +427,10 @@ impl Link {
         // And without O4: the tablet then sends no `rejected`.
         let refusals = refusals_offered(&result).map_err(local)?;
         Ok((session, offered, ota, network, refusals))
+    }
+
+    pub(crate) fn video_offered(&self) -> bool {
+        matches!(&self.state, State::Active(_, live) if live.offered.contains(&"video"))
     }
 
     fn retry_later(&mut self, after: Duration) {
@@ -501,10 +566,61 @@ impl Link {
 
     /// Checks a live command. A refused one is answered at once and nothing reaches the UI.
     fn command(&mut self, next_id: &mut u64, message: &Value) -> Handled {
-        let State::Active(_, live) = &mut self.state else {
+        if message["name"]
+            .as_str()
+            .is_some_and(|name| name.starts_with("sound_"))
+        {
+            let free = board::asset_storage_info()
+                .map_or(0, |(total, used)| u64::from(total.saturating_sub(used)));
+            let result = match &mut self.state {
+                State::Active(_, live) => live.sounds.handle(
+                    message,
+                    Self::now_secs(),
+                    live.offered.contains(&"sounds") && board::asset_storage_available(),
+                    free,
+                ),
+                _ => None,
+            };
+            if let Some(mut result) = result {
+                // Storage status precedes the ACK so HA can preflight its next upload immediately.
+                if !self.report_assets(next_id, true) && result["ok"] == true {
+                    result = result_message(
+                        message["command_id"].as_str().unwrap_or(""),
+                        Err(Reason::Failed),
+                    );
+                }
+                self.send_frame(next_id, &result);
+            }
             return Handled::Consumed;
+        }
+        if matches!(
+            message["name"].as_str(),
+            Some("notify" | "dismiss_notification")
+        ) {
+            let decision = match &mut self.state {
+                State::Active(_, live) => {
+                    live.notifications
+                        .accept(message, Self::now_secs(), &live.offered)
+                }
+                _ => return Handled::Consumed,
+            };
+            return match decision {
+                Ok(delivery) => Handled::Notification(delivery),
+                Err(refusal) => {
+                    log::warn!(target: "mgmt", "notification command refused: {:?}", refusal.reason);
+                    if let Some(result) = refusal.result() {
+                        self.send_frame(next_id, &result);
+                    }
+                    Handled::Consumed
+                }
+            };
+        }
+
+        let decision = match &mut self.state {
+            State::Active(_, live) => live.gate.accept(message, Self::now_secs(), &live.offered),
+            _ => return Handled::Consumed,
         };
-        match live.gate.accept(message, Self::now_secs(), &live.offered) {
+        match decision {
             Ok(command) => Handled::Live(command),
             Err(refusal) => {
                 log::warn!(target: "mgmt", "live command refused: {:?}", refusal.reason);
@@ -602,6 +718,17 @@ impl Link {
         self.send_frame(next_id, &result_message(command_id, outcome));
     }
 
+    /// Sends an admission result only if its receipt still belongs to this active session.
+    pub(crate) fn notification_done(&mut self, next_id: &mut u64, receipt: &NotificationReceipt) {
+        let result = match &mut self.state {
+            State::Active(_, live) => live.notifications.take_result(receipt, Self::now_secs()),
+            _ => None,
+        };
+        if let Some(result) = result {
+            self.send_frame(next_id, &result);
+        }
+    }
+
     /// Takes what the display shows now; the next telemetry carries it.
     pub(crate) fn set_backlight(&mut self, backlight: Backlight) {
         if let State::Active(_, live) = &mut self.state {
@@ -611,6 +738,7 @@ impl Link {
 
     /// Sends telemetry when it is due (on change and as a heartbeat, see the protocol).
     pub(crate) fn report(&mut self, next_id: &mut u64) {
+        self.report_assets(next_id, false);
         let State::Active(_, live) = &mut self.state else {
             return;
         };
@@ -628,6 +756,38 @@ impl Link {
             return;
         };
         self.send_frame(next_id, &message);
+    }
+
+    fn report_assets(&mut self, next_id: &mut u64, force: bool) -> bool {
+        let State::Active(_, live) = &mut self.state else {
+            return false;
+        };
+        if !live.offered.contains(&"sounds") || !board::asset_storage_available() {
+            return false;
+        }
+        if !force && Instant::now() < live.next_asset_check {
+            return true;
+        }
+        live.next_asset_check = Instant::now() + Duration::from_secs(1);
+        live.sounds.tick();
+        let Ok((total, used)) = board::asset_storage_info() else {
+            return false;
+        };
+        let Ok(catalog) =
+            crate::sound_store::load_catalog(std::path::Path::new(crate::audio::ASSET_ROOT))
+        else {
+            return false;
+        };
+        let free = total.saturating_sub(used);
+        let message = json!({"type":"asset_status","format_version":1,"total_bytes":total,
+            "used_bytes":used,"free_bytes":free,"upload_free_bytes":free.saturating_sub(65536),
+            "max_sound_bytes":960000,"pcm_bytes_per_second":32000,
+            "sounds":catalog.assets.iter().map(|asset| asset.id.as_str()).collect::<Vec<_>>()});
+        if force || live.last_asset_status.as_ref() != Some(&message) {
+            live.last_asset_status = Some(message.clone());
+            self.send_frame(next_id, &message);
+        }
+        true
     }
 
     /// Encrypts and sends one tablet message; a failure ends nothing, the next one retries.

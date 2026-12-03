@@ -15,6 +15,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers import discovery_flow
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.device_registry import DeviceEntry
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
@@ -27,29 +28,40 @@ from .firmware import AiohttpFetcher, FirmwareCache, ReleaseCatalog
 from .firmware_manifest import load_trusted_keys
 from .firmware_serve import GrantRegistry
 from .announce_view import NjorunAnnounceView
+from .camera_video import CameraVideoManager
 from .firmware_view import NjorunFirmwareView
+from .intercom import IntercomManager
 from .runtime import NjorunRuntime, RuntimeError
+from .sounds import SoundsManager, register_preview_view
 from .updates import REFRESH_INTERVAL, FirmwareManager
 from .websocket import async_register_commands
+from .notify import async_register_actions as async_register_notification_actions
 
 PLATFORMS = (
+    Platform.ASSIST_SATELLITE,
     Platform.SELECT,
     Platform.SWITCH,
     Platform.NUMBER,
     Platform.BUTTON,
     Platform.LIGHT,
+    Platform.NOTIFY,
     Platform.SENSOR,
+    Platform.SIREN,
+    Platform.MEDIA_PLAYER,
     Platform.UPDATE,
 )
 POLICY_INTERVAL = timedelta(minutes=5)
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     """Register versioned WebSocket commands once for this HA process."""
     hass.data.setdefault(DOMAIN, {"entries": {}})
     async_register_commands(hass)
+    await async_register_notification_actions(hass)
     hass.http.register_view(NjorunFirmwareView())
     hass.http.register_view(NjorunAnnounceView())
+    register_preview_view(hass)
     return True
 
 
@@ -57,6 +69,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Load durable settings and native entity platforms."""
     domain_data = hass.data.setdefault(DOMAIN, {"entries": {}})
     runtime = await NjorunRuntime.async_load(hass, entry)
+    sound_library = SoundsManager(runtime)
+    await sound_library.async_load()
+    runtime.sound_library = sound_library
+    runtime.intercom = IntercomManager(runtime)
+    runtime.video = CameraVideoManager(runtime)
     domain_data["entries"][entry.entry_id] = runtime
     entry.async_on_unload(runtime.async_unload)
     entry.async_on_unload(_offer_waiting_tablets(hass, runtime))

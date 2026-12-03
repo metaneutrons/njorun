@@ -36,7 +36,8 @@
           "delete_profile": "Profil löschen, das kein Tablet nutzt",
           "remote_logging": "Das Protokoll der Tablets an Grafana Loki senden oder das ausschalten",
           "network_profile": "WLAN festlegen, das ein Profil seinen Tablets gibt",
-          "network_tablet": "WLAN und IP-Adressen eines Tablets festlegen"
+          "network_tablet": "WLAN und IP-Adressen eines Tablets festlegen",
+          "notification_sounds": "Benachrichtigungstöne verwalten"
         }
       },
       "add_profile": {
@@ -50,6 +51,7 @@
           "dark_color_scheme": "Dunkles Farbschema",
           "increased_contrast": "Erhöhter Kontrast",
           "reduced_motion": "Weniger Bewegung",
+          "intercom_camera": "Kamera der Türsprechanlage",
           "language": "Sprache",
           "idle_timeout": "Inaktivität bis Ruhemodus (Sekunden)",
           "idle_brightness": "Helligkeit im Ruhemodus",
@@ -63,7 +65,27 @@
           "favorites": "Favoriten, in Anzeigereihenfolge",
           "room_order": "Räume, in Anzeigereihenfolge",
           "entity_order_items": "Entitäten, nach Raum geordnet",
-          "excluded_entities": "Auszublendende Entitäten"
+          "excluded_entities": "Auszublendende Entitäten",
+          "notification_audio_info_mode": "Info-Mitteilung: Wiedergabemodus",
+          "notification_audio_info_sound": "Info-Mitteilung: Klang",
+          "notification_audio_info_volume": "Info-Mitteilung: Lautstärke",
+          "notification_audio_info_interval_s": "Info-Mitteilung: Wiederholintervall (s)",
+          "notification_audio_success_mode": "Erfolg-Mitteilung: Wiedergabemodus",
+          "notification_audio_success_sound": "Erfolg-Mitteilung: Klang",
+          "notification_audio_success_volume": "Erfolg-Mitteilung: Lautstärke",
+          "notification_audio_success_interval_s": "Erfolg-Mitteilung: Wiederholintervall (s)",
+          "notification_audio_warning_mode": "Warnung-Mitteilung: Wiedergabemodus",
+          "notification_audio_warning_sound": "Warnung-Mitteilung: Klang",
+          "notification_audio_warning_volume": "Warnung-Mitteilung: Lautstärke",
+          "notification_audio_warning_interval_s": "Warnung-Mitteilung: Wiederholintervall (s)",
+          "notification_audio_error_mode": "Fehler-Mitteilung: Wiedergabemodus",
+          "notification_audio_error_sound": "Fehler-Mitteilung: Klang",
+          "notification_audio_error_volume": "Fehler-Mitteilung: Lautstärke",
+          "notification_audio_error_interval_s": "Fehler-Mitteilung: Wiederholintervall (s)",
+          "notification_audio_alarm_mode": "Alarm-Mitteilung: Wiedergabemodus",
+          "notification_audio_alarm_sound": "Alarm-Mitteilung: Klang",
+          "notification_audio_alarm_volume": "Alarm-Mitteilung: Lautstärke",
+          "notification_audio_alarm_interval_s": "Alarm-Mitteilung: Wiederholintervall (s)"
         }
       },
       "edit_profile": {
@@ -82,6 +104,7 @@
           "dark_color_scheme": "Dunkles Farbschema",
           "increased_contrast": "Erhöhter Kontrast",
           "reduced_motion": "Weniger Bewegung",
+          "intercom_camera": "Kamera der Türsprechanlage",
           "language": "Sprache",
           "idle_timeout": "Inaktivität bis Ruhemodus (Sekunden)",
           "idle_brightness": "Helligkeit im Ruhemodus",
@@ -95,7 +118,27 @@
           "favorites": "Favoriten, in Anzeigereihenfolge",
           "room_order": "Räume, in Anzeigereihenfolge",
           "entity_order_items": "Entitäten, nach Raum geordnet",
-          "excluded_entities": "Auszublendende Entitäten"
+          "excluded_entities": "Auszublendende Entitäten",
+          "notification_audio_info_mode": "Info-Mitteilung: Wiedergabemodus",
+          "notification_audio_info_sound": "Info-Mitteilung: Klang",
+          "notification_audio_info_volume": "Info-Mitteilung: Lautstärke",
+          "notification_audio_info_interval_s": "Info-Mitteilung: Wiederholintervall (s)",
+          "notification_audio_success_mode": "Erfolg-Mitteilung: Wiedergabemodus",
+          "notification_audio_success_sound": "Erfolg-Mitteilung: Klang",
+          "notification_audio_success_volume": "Erfolg-Mitteilung: Lautstärke",
+          "notification_audio_success_interval_s": "Erfolg-Mitteilung: Wiederholintervall (s)",
+          "notification_audio_warning_mode": "Warnung-Mitteilung: Wiedergabemodus",
+          "notification_audio_warning_sound": "Warnung-Mitteilung: Klang",
+          "notification_audio_warning_volume": "Warnung-Mitteilung: Lautstärke",
+          "notification_audio_warning_interval_s": "Warnung-Mitteilung: Wiederholintervall (s)",
+          "notification_audio_error_mode": "Fehler-Mitteilung: Wiedergabemodus",
+          "notification_audio_error_sound": "Fehler-Mitteilung: Klang",
+          "notification_audio_error_volume": "Fehler-Mitteilung: Lautstärke",
+          "notification_audio_error_interval_s": "Fehler-Mitteilung: Wiederholintervall (s)",
+          "notification_audio_alarm_mode": "Alarm-Mitteilung: Wiedergabemodus",
+          "notification_audio_alarm_sound": "Alarm-Mitteilung: Klang",
+          "notification_audio_alarm_volume": "Alarm-Mitteilung: Lautstärke",
+          "notification_audio_alarm_interval_s": "Alarm-Mitteilung: Wiederholintervall (s)"
         }
       },
       "edit_entity_names": {
@@ -145,7 +188,7 @@
       },
       "remote_logging": {
         "title": "Fernprotokollierung",
-        "description": "Jedes Tablet sendet seine Protokolleinträge an diesen Grafana-Loki-Server, auch das Protokoll vor einem unsauberen Neustart. Gib die Serveradresse ein, zum Beispiel `https://loki.example.org`. Leer lassen schaltet es aus. Tokens, WLAN-Passwörter und Codes werden vor dem Senden entfernt.",
+        "description": "Jedes Tablet sendet seine Protokolleinträge an diesen Grafana-Loki-Server, auch das Protokoll vor einem unsauberen Neustart. Gib die HTTPS-Serveradresse ein. Leer lassen schaltet es aus. Tokens, WLAN-Passwörter und Codes werden vor dem Senden entfernt.",
         "data": {
           "log_sink": "Loki-Adresse"
         }
@@ -187,11 +230,53 @@
           "ethernet_gateway": "Ethernet-Router",
           "ethernet_dns": "Ethernet-DNS-Server"
         }
+      },
+      "notification_sounds": {
+        "title": "Benachrichtigungstöne",
+        "description": "Töne werden in Home Assistant gespeichert und beim nächsten Start oder vor der Verwendung an ein geeignetes Tablet übertragen.",
+        "menu_options": {
+          "upload_notification_sound": "Ton hochladen",
+          "manage_notification_sound": "Hochgeladenen Ton verwalten"
+        }
+      },
+      "upload_notification_sound": {
+        "title": "Benachrichtigungston hochladen",
+        "description": "Datei bis 10 MiB hochladen. Home Assistant konvertiert sie automatisch; jeder Ton darf höchstens 30 Sekunden lang sein. Der freie Gerätespeicher wird vor der Übertragung geprüft.",
+        "data": {
+          "file_id": "Audiodatei",
+          "name": "Anzeigename"
+        }
+      },
+      "manage_notification_sound": {
+        "title": "Hochgeladenen Ton auswählen",
+        "data": {
+          "sound_id": "Ton"
+        }
+      },
+      "notification_sound": {
+        "title": "{sound_name}",
+        "description": "Vorschau: [Anhören]({preview_url}).",
+        "data": {
+          "action": "Aktion"
+        }
+      },
+      "rename_notification_sound": {
+        "title": "Benachrichtigungston umbenennen",
+        "data": {
+          "name": "Anzeigename"
+        }
+      },
+      "delete_notification_sound": {
+        "title": "Benachrichtigungston löschen",
+        "description": "Ton „{sound_name}“ dauerhaft löschen. Ein Ton, den ein Profil verwendet, kann nicht gelöscht werden.",
+        "data": {
+          "confirm": "Löschen bestätigen"
+        }
       }
     },
     "error": {
       "invalid_configuration": "Die Aktion oder die Einstellungen sind ungültig. Lade die Integration neu und versuche es erneut.",
-      "invalid_log_sink": "Gib eine http- oder https-Adresse ohne Benutzername, Passwort oder Parameter ein, zum Beispiel https://loki.example.org.",
+      "invalid_log_sink": "Gib eine gültige HTTP- oder HTTPS-Serveradresse ohne Benutzername, Passwort, Abfrageparameter oder Fragment ein.",
       "invalid_network": "Die Netzwerkeinstellungen sind ungültig.",
       "invalid_ssid": "Der WLAN-Name muss 1 bis 32 Bytes ohne Steuerzeichen lang sein.",
       "invalid_password": "Das Passwort muss 8 bis 63 Zeichen oder 64 Hexziffern haben.",
@@ -199,13 +284,17 @@
       "invalid_prefix": "Die Präfixlänge muss 1 bis 30 sein.",
       "invalid_gateway": "Der Router muss eine andere Host-Adresse im selben Subnetz sein.",
       "invalid_dns": "Gib höchstens zwei DNS-Server an, jeweils eine Unicast-Adresse.",
-      "static_incomplete": "Eine feste Einrichtung braucht Adresse, Präfixlänge und Router."
+      "static_incomplete": "Eine feste Einrichtung braucht Adresse, Präfixlänge und Router.",
+      "invalid_notification_sound": "Der Ton ist ungültig oder kann nicht verarbeitet werden.",
+      "notification_sound_in_use": "Der Ton ist noch in einem Profil ausgewählt."
     },
     "abort": {
       "no_profiles": "Lege zuerst ein Profil an.",
       "unknown": "Die gewählte Aktion ist nicht verfügbar.",
       "no_network_tablets": "Noch meldet kein Tablet Netzwerkschnittstellen.",
-      "no_areas": "Lege zuerst einen Home-Assistant-Bereich an."
+      "no_areas": "Lege zuerst einen Home-Assistant-Bereich an.",
+      "no_custom_sounds": "Es gibt keine hochgeladenen Töne.",
+      "sound_delete_cancelled": "Löschen abgebrochen."
     }
   },
   "entity": {
@@ -233,6 +322,7 @@
           "njorun": "Njörun Petrol",
           "graphite": "Graphit",
           "warm": "Warm",
+          "orange": "Orange",
           "porcelain": "Porzellan"
         }
       },
@@ -242,6 +332,7 @@
           "njorun": "Njörun Petrol",
           "graphite": "Graphit",
           "warm": "Glut",
+          "orange": "Orange",
           "porcelain": "Tinte"
         }
       },
@@ -291,6 +382,96 @@
       },
       "profile": {
         "name": "Profil"
+      },
+      "notification_audio_info_mode": {
+        "name": "Benachrichtigungston · Info · Modus",
+        "state": {
+          "mute": "Stumm",
+          "once": "Einmal",
+          "interval_until_read": "Bis zum Lesen wiederholen"
+        }
+      },
+      "notification_audio_info_sound": {
+        "name": "Benachrichtigungston · Info · Klang",
+        "state": {
+          "chime": "Klang",
+          "success": "Erfolg",
+          "warning": "Warnung",
+          "error": "Fehler",
+          "alarm": "Alarm"
+        }
+      },
+      "notification_audio_success_mode": {
+        "name": "Benachrichtigungston · Erfolg · Modus",
+        "state": {
+          "mute": "Stumm",
+          "once": "Einmal",
+          "interval_until_read": "Bis zum Lesen wiederholen"
+        }
+      },
+      "notification_audio_success_sound": {
+        "name": "Benachrichtigungston · Erfolg · Klang",
+        "state": {
+          "chime": "Klang",
+          "success": "Erfolg",
+          "warning": "Warnung",
+          "error": "Fehler",
+          "alarm": "Alarm"
+        }
+      },
+      "notification_audio_warning_mode": {
+        "name": "Benachrichtigungston · Warnung · Modus",
+        "state": {
+          "mute": "Stumm",
+          "once": "Einmal",
+          "interval_until_read": "Bis zum Lesen wiederholen"
+        }
+      },
+      "notification_audio_warning_sound": {
+        "name": "Benachrichtigungston · Warnung · Klang",
+        "state": {
+          "chime": "Klang",
+          "success": "Erfolg",
+          "warning": "Warnung",
+          "error": "Fehler",
+          "alarm": "Alarm"
+        }
+      },
+      "notification_audio_error_mode": {
+        "name": "Benachrichtigungston · Fehler · Modus",
+        "state": {
+          "mute": "Stumm",
+          "once": "Einmal",
+          "interval_until_read": "Bis zum Lesen wiederholen"
+        }
+      },
+      "notification_audio_error_sound": {
+        "name": "Benachrichtigungston · Fehler · Klang",
+        "state": {
+          "chime": "Klang",
+          "success": "Erfolg",
+          "warning": "Warnung",
+          "error": "Fehler",
+          "alarm": "Alarm"
+        }
+      },
+      "notification_audio_alarm_mode": {
+        "name": "Benachrichtigungston · Alarm · Modus",
+        "state": {
+          "mute": "Stumm",
+          "once": "Einmal",
+          "interval_until_read": "Bis zum Lesen wiederholen"
+        }
+      },
+      "notification_audio_alarm_sound": {
+        "name": "Benachrichtigungston · Alarm · Klang",
+        "state": {
+          "chime": "Klang",
+          "success": "Erfolg",
+          "warning": "Warnung",
+          "error": "Fehler",
+          "alarm": "Alarm"
+        }
       }
     },
     "switch": {
@@ -302,6 +483,9 @@
       },
       "camera_motion_enabled": {
         "name": "Kamera · Aufwecken bei Bewegung"
+      },
+      "microphone": {
+        "name": "Audio · Mikrofon"
       }
     },
     "number": {
@@ -319,6 +503,54 @@
       },
       "camera_motion_sensitivity": {
         "name": "Kamera · Bewegungsempfindlichkeit"
+      },
+      "notification_audio_info_volume": {
+        "name": "Benachrichtigungston · Info · Lautstärke"
+      },
+      "notification_audio_info_interval_s": {
+        "name": "Benachrichtigungston · Info · Intervall (s)"
+      },
+      "notification_audio_success_volume": {
+        "name": "Benachrichtigungston · Erfolg · Lautstärke"
+      },
+      "notification_audio_success_interval_s": {
+        "name": "Benachrichtigungston · Erfolg · Intervall (s)"
+      },
+      "notification_audio_warning_volume": {
+        "name": "Benachrichtigungston · Warnung · Lautstärke"
+      },
+      "notification_audio_warning_interval_s": {
+        "name": "Benachrichtigungston · Warnung · Intervall (s)"
+      },
+      "notification_audio_error_volume": {
+        "name": "Benachrichtigungston · Fehler · Lautstärke"
+      },
+      "notification_audio_error_interval_s": {
+        "name": "Benachrichtigungston · Fehler · Intervall (s)"
+      },
+      "notification_audio_alarm_volume": {
+        "name": "Benachrichtigungston · Alarm · Lautstärke"
+      },
+      "notification_audio_alarm_interval_s": {
+        "name": "Benachrichtigungston · Alarm · Intervall (s)"
+      },
+      "microphone_gain": {
+        "name": "Audio · Mikrofonverstärkung"
+      }
+    },
+    "media_player": {
+      "speaker": {
+        "name": "Audio · Lautsprecher"
+      }
+    },
+    "assist_satellite": {
+      "assist": {
+        "name": "Audio · Assist"
+      }
+    },
+    "siren": {
+      "emergency": {
+        "name": "Audio · Ergänzender Gefahrenalarm"
       }
     },
     "button": {
@@ -327,11 +559,19 @@
       },
       "wake": {
         "name": "Jetzt aufwecken"
+      },
+      "doorbell": {
+        "name": "Audio · Türklingel abspielen"
       }
     },
     "light": {
       "backlight": {
         "name": "Hintergrundbeleuchtung"
+      }
+    },
+    "notify": {
+      "notifications": {
+        "name": "Benachrichtigungen"
       }
     },
     "sensor": {
@@ -346,6 +586,15 @@
       },
       "free_heap": {
         "name": "Freier Speicher"
+      },
+      "asset_free_bytes": {
+        "name": "Freier Assetspeicher"
+      },
+      "asset_used_bytes": {
+        "name": "Belegter Assetspeicher"
+      },
+      "audio_free_seconds": {
+        "name": "Verfügbare Audiodauer für Uploads"
       },
       "reset_reason": {
         "name": "Letzter Neustartgrund",
@@ -420,6 +669,42 @@
     }
   },
   "services": {
+    "notify": {
+      "name": "Tablet-Benachrichtigung senden",
+      "description": "Sendet eine Benachrichtigung mit Schlüssel an das gewählte Tablet. Die Standardaktion notify.send_message sendet eine Info-Benachrichtigung für 60 Sekunden. Fehler- und Alarmbenachrichtigungen müssen Timeout 0 haben; sie bleiben bis zum Entfernen oder einem Neustart des Tablets bestehen. Normale Benachrichtigungen schalten das Display nicht ein und spielen keinen Ton; Alarmbenachrichtigungen schalten das Display ein.",
+      "fields": {
+        "id": {
+          "name": "Benachrichtigungs-ID",
+          "description": "Stabiler Schlüssel, um diese Benachrichtigung zu ersetzen und später zu entfernen. Erlaubt sind 1 bis 64 ASCII-Buchstaben, Ziffern sowie Unterstrich, Punkt, Doppelpunkt und Bindestrich."
+        },
+        "title": {
+          "name": "Titel",
+          "description": "Nicht leer, höchstens 128 UTF-8-Bytes und ohne Steuerzeichen."
+        },
+        "message": {
+          "name": "Nachricht",
+          "description": "Nicht leer, höchstens 1024 UTF-8-Bytes. Zeilenumbrüche sind erlaubt."
+        },
+        "severity": {
+          "name": "Schweregrad",
+          "description": "Stil der Benachrichtigung. Fehler- und Alarmbenachrichtigungen erfordern Timeout 0."
+        },
+        "timeout_s": {
+          "name": "Timeout (Sekunden)",
+          "description": "0 lässt die Benachrichtigung bis zum Entfernen oder einem Neustart des Tablets bestehen; andernfalls 1 bis 86400 Sekunden."
+        }
+      }
+    },
+    "dismiss_notification": {
+      "name": "Tablet-Benachrichtigung entfernen",
+      "description": "Entfernt die Benachrichtigung mit dieser ID vom gewählten Tablet. „Gelesen“ auf dem Tablet ruft diese Aktion nicht auf und setzt keinen Alarmzustand zurück.",
+      "fields": {
+        "id": {
+          "name": "Benachrichtigungs-ID",
+          "description": "Die ID, mit der die Benachrichtigung gesendet wurde."
+        }
+      }
+    },
     "install_firmware": {
       "name": "Firmware installieren",
       "description": "Installiert eine Firmware-Version auf einem Tablet. Ohne Version wird die neueste Version des Update-Kanals des Tablets installiert. Eine ältere Version als die laufende wird nur mit gesetztem Downgrade-Schalter installiert.",
@@ -436,6 +721,15 @@
     }
   },
   "selector": {
+    "notification_severity": {
+      "options": {
+        "info": "Info",
+        "success": "Erfolg",
+        "warning": "Warnung",
+        "error": "Fehler",
+        "alarm": "Alarm"
+      }
+    },
     "network_mode": {
       "options": {
         "dhcp": "DHCP",

@@ -12,9 +12,12 @@ files = subprocess.check_output(
 errors = []
 required = ["README.md", "LICENSE", "SECURITY.md", "CONTRIBUTING.md", ".editorconfig",
             ".gitignore", ".github/CODEOWNERS", ".github/dependabot.yml",
+            ".github/workflows/hacs.yml", "hacs.json",
             "docs/plans/001-embedded-ha-blueprint.md", "docs/repository-standards.md",
             "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "deny.toml",
-            "LICENSES/README.md", "LICENSES/Apache-2.0.txt"]
+            "LICENSES/README.md", "LICENSES/Apache-2.0.txt",
+            "scripts/release/hacs.py", "experiments/recovery-build/Cargo.lock",
+            "experiments/recovery-build/components_esp32p4.lock"]
 for name in required:
     if not (root / name).is_file():
         errors.append(f"Missing required file: {name}")
@@ -28,21 +31,22 @@ for name in filter(None, files):
         errors.append(f"Oversized tracked file: {name}")
     if any(part in {"target", "build", "dist", "node_modules", "coverage", "__pycache__"} for part in path.relative_to(root).parts):
         errors.append(f"Generated output tracked: {name}")
-    # Host components share the workspace gate; the isolated P4 experiment has
-    # its own CI lane comparing two clean builds of the shared application core.
+    # CI runs the host workspace and recovery tests alongside separate clean
+    # cross-build comparisons for the main and recovery applications.
     host_components = ("crates/pairing/", "crates/management/", "crates/app-core/",
                        "crates/ha-client/", "crates/simulator/")
-    p4_components = "experiments/p4-build/components/njorun_d1001/"
+    p4_components = ("experiments/p4-build/components/njorun_d1001/",
+                     "experiments/recovery-build/components/recovery/")
     unqualified_native = (
         path.suffix in {".c", ".cpp"} and not name.startswith(p4_components)
     ) or (path.suffix == ".slint" and not name.startswith("crates/simulator/ui/"))
     unqualified_rust = path.suffix == ".rs" and not name.startswith(
-        (*host_components, "experiments/p4-build/"))
+        (*host_components, "experiments/p4-build/", "experiments/recovery-build/"))
     unqualified_manifest = path.name == "Cargo.toml" and name not in {
         "Cargo.toml", "crates/pairing/Cargo.toml", "crates/management/Cargo.toml",
         "crates/app-core/Cargo.toml",
         "crates/ha-client/Cargo.toml", "crates/simulator/Cargo.toml",
-        "experiments/p4-build/Cargo.toml"}
+        "experiments/p4-build/Cargo.toml", "experiments/recovery-build/Cargo.toml"}
     # Patched third-party crates the P4 lane compiles (see experiments/p4-build/Cargo.toml).
     vendored = name.startswith("experiments/p4-build/vendor/")
     if not vendored and (unqualified_native or unqualified_rust or unqualified_manifest) or (
@@ -75,9 +79,10 @@ for path in sorted((root / "custom_components/njorun").glob("*.py")):
 
 if 'license = "GPL-3.0-or-later"' not in (root / "Cargo.toml").read_text():
     errors.append("Rust workspace license must be GPL-3.0-or-later")
-if 'license = "GPL-3.0-or-later"' not in (
-        root / "experiments/p4-build/Cargo.toml").read_text():
-    errors.append("P4 firmware experiment license must be GPL-3.0-or-later")
+for component in ("p4-build", "recovery-build"):
+    if 'license = "GPL-3.0-or-later"' not in (
+            root / f"experiments/{component}/Cargo.toml").read_text():
+        errors.append(f"{component} experiment license must be GPL-3.0-or-later")
 if errors:
     print("\n".join(errors), file=sys.stderr)
     sys.exit(1)

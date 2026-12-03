@@ -61,7 +61,7 @@ fn palette_tokens_meet_contrast_thresholds_in_every_mode() {
     ui.show().expect("show main window");
     let palette = ui.global::<Palette>();
 
-    for scheme in ["njorun", "graphite", "warm", "porcelain"] {
+    for scheme in ["njorun", "graphite", "warm", "orange", "porcelain"] {
         for dark in [false, true] {
             for increased_contrast in [false, true] {
                 palette.set_scheme(scheme.into());

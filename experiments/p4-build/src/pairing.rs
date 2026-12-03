@@ -6,7 +6,7 @@
 //! is one announcement; the caller repeats it while the answer is `Waiting`.
 
 use njorun_app_core::problems::ConnectionProblem;
-use njorun_management::pairing::{announce_body, display_code, parse_reply, tablet_name, Reply};
+use njorun_management::pairing::{Reply, announce_body, display_code, parse_reply, tablet_name};
 use njorun_management::public_key;
 
 use crate::{board, management, store};

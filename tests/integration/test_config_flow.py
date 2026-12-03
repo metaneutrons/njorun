@@ -18,9 +18,10 @@ sys.modules[PACKAGE_NAME] = package
 
 
 class _Marker:
-    def __init__(self, key, default=None):
+    def __init__(self, key, default=None, description=None):
         self.key = key
         self.default = default
+        self.description = description
 
 
 class _Schema:
@@ -69,6 +70,7 @@ def _load_config_flow():
         "AreaSelector",
         "BooleanSelector",
         "EntitySelector",
+        "FileSelector",
         "NumberSelector",
         "SelectSelector",
         "TextSelector",
@@ -77,6 +79,7 @@ def _load_config_flow():
     for name in (
         "AreaSelectorConfig",
         "EntitySelectorConfig",
+        "FileSelectorConfig",
         "NumberSelectorConfig",
         "SelectSelectorConfig",
         "TextSelectorConfig",
@@ -95,7 +98,7 @@ def _load_config_flow():
 
     probatio = types.ModuleType("probatio")
     probatio.Required = lambda key, default=None: _Marker(key, default)
-    probatio.Optional = lambda key, default=None: _Marker(key, default)
+    probatio.Optional = _Marker
     probatio.Schema = _Schema
     stub_modules = {
         "probatio": probatio,
@@ -141,8 +144,22 @@ class ProfileSelectorTests(unittest.TestCase):
         self.assertIsInstance(fields["room_order"], selector_stubs.AreaSelector)
         self.assertIsInstance(fields["increased_contrast"], selector_stubs.BooleanSelector)
         self.assertIsInstance(fields["reduced_motion"], selector_stubs.BooleanSelector)
+        self.assertIsInstance(fields["intercom_camera"], selector_stubs.EntitySelector)
+        self.assertEqual(fields["intercom_camera"].config.domain, "camera")
 
-    def test_new_palette_selectors_expose_only_the_four_supported_choices(self):
+    def test_intercom_camera_selection_can_be_cleared(self):
+        settings = {**config_flow.DEFAULTS, "intercom_camera": "camera.door"}
+        schema = config_flow._settings_schema(settings, required=True)
+        marker = next(marker for marker in schema.fields if marker.key == "intercom_camera")
+        self.assertIsNone(marker.default)
+        self.assertEqual(marker.description, {"suggested_value": "camera.door"})
+        self.assertEqual(config_flow._collect_settings({}, settings)["intercom_camera"], "")
+        self.assertEqual(
+            config_flow._collect_settings({"intercom_camera": "camera.other"}, settings)["intercom_camera"],
+            "camera.other",
+        )
+
+    def test_palette_selectors_expose_only_the_five_supported_choices(self):
         schema = config_flow._settings_schema(config_flow.DEFAULTS, required=True)
         fields = {marker.key: field for marker, field in schema.fields.items()}
         for key in ("light_color_scheme", "dark_color_scheme"):
@@ -150,7 +167,7 @@ class ProfileSelectorTests(unittest.TestCase):
                 options = fields[key].config.options
                 self.assertEqual(
                     {option["value"] for option in options},
-                    {"njorun", "graphite", "warm", "porcelain"},
+                    {"njorun", "graphite", "warm", "orange", "porcelain"},
                 )
 
         german = config_flow._settings_schema(
@@ -179,6 +196,82 @@ class ProfileSelectorTests(unittest.TestCase):
         labels = {option["value"]: option["label"] for option in german}
         self.assertEqual(labels["default"], "Standard")
         self.assertEqual(labels["garden"], "Garten")
+
+    def test_profile_editor_exposes_twenty_audio_fields_with_localized_builtin_options(self):
+        schema = config_flow._settings_schema(config_flow.DEFAULTS, required=True)
+        fields = {marker.key: field for marker, field in schema.fields.items()}
+        for severity in config_flow.NOTIFICATION_AUDIO_SEVERITIES:
+            for audio_field in config_flow.NOTIFICATION_AUDIO_FIELDS:
+                key = f"notification_audio_{severity}_{audio_field}"
+                self.assertIn(key, fields)
+        mode_key = "notification_audio_info_mode"
+        mode_values = {
+            option["value"]: option["label"]
+            for option in fields[mode_key].config.options
+        }
+        self.assertEqual(set(mode_values), set(config_flow.NOTIFICATION_AUDIO_MODES))
+        sound_key = "notification_audio_alarm_sound"
+        sound_values = {
+            option["value"]: option["label"]
+            for option in fields[sound_key].config.options
+        }
+        self.assertEqual(set(sound_values), set(config_flow.NOTIFICATION_AUDIO_SOUNDS))
+        german = config_flow._settings_schema(config_flow.DEFAULTS, required=True, german=True)
+        german_fields = {marker.key: field for marker, field in german.fields.items()}
+        german_modes = {
+            option["value"]: option["label"]
+            for option in german_fields[mode_key].config.options
+        }
+        german_sounds = {
+            option["value"]: option["label"]
+            for option in german_fields[sound_key].config.options
+        }
+        self.assertEqual(german_modes["interval_until_read"], "Bis zum Lesen wiederholen")
+        self.assertEqual(german_sounds["alarm"], "Alarm")
+
+    def test_profile_editor_collects_audio_fields_into_nested_settings(self):
+        collected = config_flow._collect_settings(
+            {
+                "notification_audio_info_mode": "once",
+                "notification_audio_info_volume": 22.0,
+                "notification_audio_warning_sound": "error",
+                "notification_audio_alarm_interval_s": 90.0,
+            },
+            config_flow.DEFAULTS,
+        )
+        audio = collected["notification_audio"]
+        self.assertEqual(audio["info"], {"mode": "once", "sound": "chime", "volume": 22, "interval_s": 30})
+        self.assertEqual(audio["warning"]["sound"], "error")
+        self.assertEqual(audio["alarm"]["interval_s"], 90)
+
+    def test_profile_sound_choices_include_installed_custom_sounds(self):
+        library = types.SimpleNamespace(
+            options=lambda: ["chime", "success", "custom-1"],
+            labels=lambda: {"custom-1": "Doorbell"},
+        )
+        runtime = types.SimpleNamespace(sound_library=library)
+        audio = {
+            severity: dict(profile)
+            for severity, profile in config_flow.DEFAULTS["notification_audio"].items()
+        }
+        audio["info"]["sound"] = "custom:custom-1"
+        options = config_flow._notification_audio_sound_options(
+            runtime, audio, german=False
+        )
+        labels = {option["value"]: option["label"] for option in options}
+        self.assertEqual(labels["custom:custom-1"], "Doorbell")
+        self.assertEqual(labels["warning"], "Warning")
+        schema = config_flow._settings_schema(
+            {**config_flow.DEFAULTS, "notification_audio": audio},
+            required=True,
+            sound_options=options,
+        )
+        fields = {marker.key: field for marker, field in schema.fields.items()}
+        sound_values = {
+            option["value"]
+            for option in fields["notification_audio_info_sound"].config.options
+        }
+        self.assertIn("custom:custom-1", sound_values)
 
     def test_legacy_json_payload_is_still_importable(self):
         settings = config_flow._collect_settings(

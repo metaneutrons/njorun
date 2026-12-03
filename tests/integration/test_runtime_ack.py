@@ -123,6 +123,7 @@ def _runtime_for_ack(revision_value: int | float = 2):
     runtime._entities_created = set()
     runtime._lock = asyncio.Lock()
     runtime._closed = False
+    runtime._asset_tasks = set()
     runtime.store = _MemoryStore()
     runtime.hass = types.SimpleNamespace(loop=asyncio.get_running_loop())
     connection = _Connection()
@@ -159,17 +160,17 @@ class RuntimeAckTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("camera_motion_enabled", without_camera)
         self.assertNotIn("camera_motion_sensitivity", without_camera)
-        self.assertEqual(
-            transport_settings(
-                full,
-                {
-                    "orientations": ["portrait"],
-                    "brightness": True,
-                    "camera_motion": True,
-                },
-            ),
+        self.assertNotIn("notification_audio", without_camera)
+        with_camera = transport_settings(
             full,
+            {
+                "orientations": ["portrait"],
+                "brightness": True,
+                "camera_motion": True,
+                "notification_audio": True,
+            },
         )
+        self.assertEqual(with_camera, full)
         self.assertIn("camera_motion_enabled", full)
 
     async def test_json_float_revision_is_rejected_without_persisting(self):

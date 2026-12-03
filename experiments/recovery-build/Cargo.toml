@@ -1,0 +1,33 @@
+[workspace]
+members = ["."]
+resolver = "2"
+
+[package]
+name = "njorun-recovery-probe"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["components/recovery", "../p4-build/components/esp_io_expander_pca9535"]
+bindings_header = "components/recovery/bindings.h"
+bindings_module = "board"
+
+[dependencies]
+base64 = "=0.23.1"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = { version = "=0.10.9", default-features = false }
+ed25519-dalek = { version = "=3.0.0", default-features = false }
+
+[target.'cfg(target_os = "espidf")'.dependencies]
+esp-idf-sys = { version = "=0.38.1", git = "https://github.com/esp-rs/esp-idf", rev = "64f829959cfe2771b1168d2790939fcc050372ab" }
+
+[build-dependencies]
+embuild = { version = "=0.33.7", features = ["espidf"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1

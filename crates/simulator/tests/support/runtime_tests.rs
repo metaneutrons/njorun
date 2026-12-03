@@ -477,8 +477,14 @@ fn asynchronous_query_response_is_delivered_once_and_old_ids_are_ignored() {
         },
     )
     .unwrap();
-    let mut pending =
-        PendingCalls::from([(7, ("sensor.temperature".into(), true, Instant::now()))]);
+    let mut pending = PendingCalls::from([(
+        7,
+        PendingCall::Action {
+            entity_id: "sensor.temperature".into(),
+            response_required: true,
+            sent: Instant::now(),
+        },
+    )]);
     let mut deadlines = BTreeMap::new();
     let (tx, rx) = mpsc::sync_channel(8);
     let result = json!({"id":7,"type":"result","success":true,"result":{"sensor.temperature":[{"s":"21","lu":1_794_650_000}]}});
@@ -489,6 +495,41 @@ fn asynchronous_query_response_is_delivered_once_and_old_ids_are_ignored() {
     assert!(matches!(rx.try_recv().unwrap(), RuntimeEvent::Dashboard(_)));
     receive_action_result(&result, &mut pending, &mut deadlines, &mut core, &tx).unwrap();
     assert!(rx.try_recv().is_err());
+    assert!(pending.is_empty());
+}
+
+#[test]
+fn media_query_response_keeps_its_generation_and_never_acknowledges_playback() {
+    let mut core = AppCore::new();
+    let mut pending = PendingCalls::from([(
+        13,
+        PendingCall::MediaQuery {
+            entity_id: "media_player.den".into(),
+            generation: 41,
+            response_required: true,
+            sent: Instant::now(),
+        },
+    )]);
+    let mut deadlines = BTreeMap::new();
+    let (tx, rx) = mpsc::sync_channel(8);
+    let reply = json!({"id":13,"type":"result","success":true,"result":{"children":[]}});
+
+    receive_action_result(&reply, &mut pending, &mut deadlines, &mut core, &tx).unwrap();
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        RuntimeEvent::MediaQueryResult { entity_id, generation: 41, value }
+            if entity_id == "media_player.den" && value["children"].as_array().is_some_and(Vec::is_empty)
+    ));
+    assert!(
+        rx.try_recv().is_err(),
+        "query replies do not publish action feedback"
+    );
+
+    receive_action_result(&reply, &mut pending, &mut deadlines, &mut core, &tx).unwrap();
+    assert!(
+        rx.try_recv().is_err(),
+        "a late reply with a forgotten request id is ignored"
+    );
     assert!(pending.is_empty());
 }
 

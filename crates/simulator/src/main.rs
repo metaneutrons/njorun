@@ -73,10 +73,22 @@ fn start() -> Result<(), String> {
             }
             let _ = input_tx.send(RuntimeCommand::Stop);
         });
+        let mut notices = njorun_app_core::notifications::NotificationCenter::new();
+        let started = std::time::Instant::now();
         for event in event_rx {
             if let RuntimeEvent::Settings(settings) = &event {
                 command_tx
                     .send(RuntimeCommand::SettingsApplied(settings.revision))
+                    .map_err(|_| "Worker stopped")?;
+            }
+            if let RuntimeEvent::Notification(delivery) = &event {
+                let now_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                let Some(receipt) = admit_headless_notification(delivery, &mut notices, now_ms)
+                else {
+                    continue;
+                };
+                command_tx
+                    .send(RuntimeCommand::NotificationResult(receipt))
                     .map_err(|_| "Worker stopped")?;
             }
             println!(
@@ -94,4 +106,17 @@ fn start() -> Result<(), String> {
         .join()
         .map_err(|_| "Simulator worker stopped unexpectedly")?
         .map_err(|error| error.to_string())
+}
+
+/// Headless qualification uses the same bounded center and session cancellation as the UI.
+fn admit_headless_notification(
+    delivery: &njorun_simulator::NotificationDelivery,
+    notices: &mut njorun_app_core::notifications::NotificationCenter,
+    now_ms: u64,
+) -> Option<njorun_simulator::NotificationReceipt> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(u64::MAX, |time| time.as_secs());
+    njorun_app_core::notifications::delivery::admit(notices, delivery.clone(), now, now_ms)
+        .map(|admission| admission.receipt)
 }

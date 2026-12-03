@@ -2,12 +2,12 @@
 //! `AppCore`, turns taps into service calls and renders rooms and tiles into Slint.
 
 use std::collections::HashMap;
-use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel, sync_channel};
 use std::time::{Duration, Instant};
 
 use njorun_app_core::presentation::{
-    self, detail_attributes, detail_value, detail_view, feedback_value, format_local_timestamp,
-    room_summary, spaced_code, state_value, IconKind, Slider,
+    self, IconKind, Slider, detail_attributes, detail_value, detail_view, feedback_value,
+    format_local_timestamp, room_summary, spaced_code, state_value,
 };
 use njorun_app_core::{
     ActionAcknowledgement, ActionFeedback, AppCore, ConnectionStatus, Dashboard, EntityDomain,
@@ -18,12 +18,12 @@ use slint::{ModelRc, SharedString, VecModel};
 use njorun_app_core::problems::ConnectionProblem;
 
 use crate::generated::{
-    ActionItem, ControlItem, DetailsItem, EntityIcon, InputItem, MainWindow, ResultItem, RoomItem,
-    TileItem,
+    ActionItem, ClimateData, ControlItem, DetailsItem, EntityIcon, EntityPresentationData,
+    HistoryPoint, InputItem, MainWindow, PlayerData, ResultItem, RoomItem, TileItem,
 };
 #[path = "../../../crates/simulator/src/control_adapter.rs"]
 pub(crate) mod control_adapter;
-use crate::ha::{self, CameraFrame, Command, Event};
+use crate::ha::{self, CameraFrame, Command, Event, IntercomState, VideoFrame};
 use crate::management;
 use crate::store::HomeAssistantSession;
 use njorun_app_core::settings::{AppliedSettings, Settings};
@@ -43,7 +43,13 @@ pub(crate) enum Change {
     /// Daylight changed; the automatic theme may switch.
     Theme,
     Camera(String, Result<CameraFrame, String>),
+    Intercom(Result<IntercomState, String>),
+    VideoFailed(u32),
     ActionResult(String, serde_json::Value),
+    ActionError(String, String),
+    MediaQueryResult(String, i32, serde_json::Value),
+    MediaQueryError(String, i32, String),
+    Thumbnail(usize, String, Result<CameraFrame, String>),
     Updated,
     Rejected,
     DataError,
@@ -51,15 +57,19 @@ pub(crate) enum Change {
     Settings(Box<AppliedSettings>),
     /// A live command to carry out; report it with `live_done`.
     Live(njorun_app_core::live::Command),
+    Notification(njorun_app_core::notifications::delivery::NotificationDelivery),
 }
 
 pub(crate) enum UiAction {
+    Notification(crate::notifications::Action),
     SelectRoom(i32),
     Activate(String),
     Details(String),
     DismissDetails,
     /// A control in the details sheet: entity, action key and argument.
     Detail(String, String, String),
+    /// A media library query with the generation of the visible request.
+    MediaQuery(String, String, String, i32),
     /// `portrait`, `landscape` or `flip`.
     Orientation(String),
     /// `light`, `dark` or `automatic`.
@@ -82,6 +92,8 @@ pub(crate) enum Tap {
 pub(crate) struct Session {
     core: AppCore,
     events: Receiver<Event>,
+    video_frames: Receiver<VideoFrame>,
+    video_supported: bool,
     commands: Sender<Command>,
     deadlines: HashMap<String, (Instant, Deadline)>,
     seen_snapshot: bool,
@@ -103,13 +115,22 @@ impl Session {
     ) -> Result<Self, String> {
         let (command_sender, command_receiver) = channel();
         let (event_sender, event_receiver) = channel();
-        ha::spawn(session, access_token, command_receiver, event_sender)
-            .map_err(|error| format!("could not start Home Assistant session: {error}"))?;
+        let (frame_sender, video_frames) = sync_channel(1);
+        ha::spawn(
+            session,
+            access_token,
+            command_receiver,
+            event_sender,
+            frame_sender,
+        )
+        .map_err(|error| format!("could not start Home Assistant session: {error}"))?;
         let mut core = AppCore::default();
         core.set_connection(ConnectionStatus::Synchronizing);
         Ok(Self {
             core,
             events: event_receiver,
+            video_frames,
+            video_supported: false,
             commands: command_sender,
             deadlines: HashMap::new(),
             seen_snapshot: false,
@@ -129,6 +150,47 @@ impl Session {
                 entity_id: entity_id.to_owned(),
             })
             .is_ok()
+    }
+
+    pub(crate) fn fetch_thumbnail(&self, index: usize, path: String) -> bool {
+        self.commands
+            .send(Command::FetchThumbnail { index, path })
+            .is_ok()
+    }
+
+    pub(crate) fn intercom(&self, start: bool) -> bool {
+        self.commands.send(Command::Intercom(Some(start))).is_ok()
+    }
+
+    pub(crate) fn intercom_status(&self) -> bool {
+        self.commands.send(Command::Intercom(None)).is_ok()
+    }
+
+    pub(crate) fn start_video(&self, request_id: u32, camera: &str, talkback: bool) -> bool {
+        self.video_supported
+            && self
+                .commands
+                .send(Command::StartVideo {
+                    request_id,
+                    camera: camera.to_owned(),
+                    talkback,
+                })
+                .is_ok()
+    }
+
+    pub(crate) fn stop_video(&self, request_id: u32) {
+        let _ = self.commands.send(Command::StopVideo(request_id));
+    }
+
+    pub(crate) fn video_frame(&self) -> Option<VideoFrame> {
+        self.video_frames.try_recv().ok()
+    }
+
+    pub(crate) fn can_watch(&self, id: &str) -> bool {
+        self.video_supported
+            && self.core.dashboard().entity(id).is_some_and(|tile| {
+                tile.domain == EntityDomain::Camera && !tile.is_stale && tile.is_available()
+            })
     }
 
     pub(crate) const fn omitted_entities(&self) -> usize {
@@ -159,6 +221,13 @@ impl Session {
     /// Tells the worker the outcome of a live command.
     pub(crate) fn live_done(&self, command_id: String, ok: bool) {
         let _ = self.commands.send(Command::LiveDone { command_id, ok });
+    }
+
+    pub(crate) fn notification_done(
+        &self,
+        receipt: njorun_app_core::notifications::delivery::NotificationReceipt,
+    ) {
+        let _ = self.commands.send(Command::NotificationDone(receipt));
     }
 
     /// Tells the worker what the display shows now.
@@ -243,6 +312,9 @@ impl Session {
                     Err(error) => log::warn!(target: "ui", "ignored a state update: {error}"),
                 },
                 Event::ServiceResult { entity_id, result } => {
+                    if let Err(error) = &result {
+                        changes.push(Change::ActionError(entity_id.clone(), error.to_string()));
+                    }
                     if let Ok(value) = &result {
                         if !value.is_null() {
                             changes.push(Change::ActionResult(entity_id.clone(), value.clone()));
@@ -251,7 +323,20 @@ impl Session {
                     self.acknowledge(&entity_id, result.map(|_| ()));
                     changes.push(Change::Updated);
                 }
+                Event::MediaQueryResult {
+                    entity_id,
+                    generation,
+                    result,
+                } => match result {
+                    Ok(value) => {
+                        changes.push(Change::MediaQueryResult(entity_id, generation, value))
+                    }
+                    Err(error) => {
+                        changes.push(Change::MediaQueryError(entity_id, generation, error))
+                    }
+                },
                 Event::Offline(problem) => {
+                    self.video_supported = false;
                     self.core.set_connection(ConnectionStatus::Offline);
                     self.deadlines.clear();
                     self.problem = Some(problem);
@@ -261,9 +346,23 @@ impl Session {
                 Event::Camera { entity_id, result } => {
                     changes.push(Change::Camera(entity_id, result));
                 }
+                Event::Thumbnail {
+                    index,
+                    path,
+                    result,
+                } => {
+                    changes.push(Change::Thumbnail(index, path, result));
+                }
+                Event::Intercom(result) => changes.push(Change::Intercom(result)),
+                Event::VideoSupport(supported) => {
+                    self.video_supported = supported;
+                    changes.push(Change::Updated);
+                }
+                Event::VideoFailed(id) => changes.push(Change::VideoFailed(id)),
                 Event::UtcOffset(offset) => self.utc_offset = Some(offset),
                 Event::Settings(applied) => changes.push(Change::Settings(applied)),
                 Event::Live(command) => changes.push(Change::Live(command)),
+                Event::Notification(delivery) => changes.push(Change::Notification(delivery)),
                 Event::Management(status) => {
                     self.management = Some(status);
                     changes.push(Change::Updated);
@@ -343,6 +442,9 @@ impl Session {
 
     /// Runs a details-sheet control such as a slider, a lock button or an option.
     pub(crate) fn detail_action(&mut self, entity_id: &str, key: &str, argument: &str) -> Tap {
+        if matches!(key, "entity:media_browse" | "entity:media_search") {
+            return Tap::Error("Media queries require a query generation".to_owned());
+        }
         let Some(action) = self
             .core
             .dashboard()
@@ -357,6 +459,51 @@ impl Session {
                 log::warn!(target: "ui", "action {key} for {entity_id} not sent: {error}");
                 Tap::Error(error.to_string())
             }
+        }
+    }
+
+    /// Runs a library query independently from a playback action and its acknowledgement timer.
+    pub(crate) fn media_query(
+        &mut self,
+        entity_id: &str,
+        key: &str,
+        argument: &str,
+        generation: i32,
+    ) -> Tap {
+        if !matches!(key, "entity:media_browse" | "entity:media_search") {
+            return Tap::Error("Unsupported media query".to_owned());
+        }
+        let Some(action) = self
+            .core
+            .dashboard()
+            .entity(entity_id)
+            .and_then(|tile| control_adapter::action(tile, key, argument))
+        else {
+            return Tap::Error("Media query is not supported".to_owned());
+        };
+        match self.core.request_action(entity_id, &action) {
+            Ok(tap) => {
+                let Some((entity_id, call)) = tap.into_call() else {
+                    return Tap::Ignored;
+                };
+                if !call.is_media_query() || !call.response_required() {
+                    return Tap::Error("Invalid media query action".to_owned());
+                }
+                if self
+                    .commands
+                    .send(Command::MediaQuery {
+                        entity_id,
+                        call,
+                        generation,
+                    })
+                    .is_err()
+                {
+                    Tap::Error("Could not send the media query".to_owned())
+                } else {
+                    Tap::Sent
+                }
+            }
+            Err(error) => Tap::Error(error.to_string()),
         }
     }
 
@@ -406,6 +553,8 @@ pub(crate) fn render(
     management: Option<&management::Status>,
     settings: &Settings,
     rooms_page: bool,
+    intercom_active: bool,
+    intercom_pending: bool,
 ) {
     let rooms: Vec<RoomItem> = dashboard
         .rooms
@@ -429,13 +578,28 @@ pub(crate) fn render(
         .and_then(|index| dashboard.rooms.get(index))
         .into_iter()
         .flat_map(|room| &room.entities)
-        .map(|tile| tile_item(tile, german, settings))
+        .map(|tile| tile_item(tile, german, settings, camera))
+        .collect();
+    let lighting_tiles: Vec<TileItem> = tiles
+        .iter()
+        .filter(|tile| tile.category == "lighting")
+        .cloned()
+        .collect();
+    let climate_tiles: Vec<TileItem> = tiles
+        .iter()
+        .filter(|tile| tile.category == "climate")
+        .cloned()
+        .collect();
+    let media_tiles: Vec<TileItem> = tiles
+        .iter()
+        .filter(|tile| tile.category == "media")
+        .cloned()
         .collect();
     let favorites: Vec<TileItem> = settings
         .favorites
         .iter()
         .filter_map(|entity_id| dashboard.entity(entity_id))
-        .map(|tile| tile_item(tile, german, settings))
+        .map(|tile| tile_item(tile, german, settings, camera))
         .collect();
     ui.set_favorites(ModelRc::new(VecModel::from(favorites)));
     ui.set_home_view(settings.home_view.as_str().into());
@@ -446,6 +610,9 @@ pub(crate) fn render(
     ui.set_details_fullscreen(settings.details == "fullscreen");
     ui.set_rooms(ModelRc::new(VecModel::from(rooms)));
     ui.set_tiles(ModelRc::new(VecModel::from(tiles)));
+    ui.set_lighting_tiles(ModelRc::new(VecModel::from(lighting_tiles)));
+    ui.set_climate_tiles(ModelRc::new(VecModel::from(climate_tiles)));
+    ui.set_media_tiles(ModelRc::new(VecModel::from(media_tiles)));
     ui.set_selected_room(selected_index);
     ui.set_connection_ready(dashboard.connection.is_ready());
     let mut label = connection_label(dashboard.connection, host, german, problem);
@@ -475,18 +642,35 @@ pub(crate) fn render(
     let detail_tile = details.and_then(|id| dashboard.entity(id));
     let previous = ui.get_details_data().entity_id;
     if previous.as_str() != detail_tile.map_or("", |tile| tile.entity_id.as_str()) {
+        control_adapter::invalidate_media_query(ui);
+        ui.set_media_section("player".into());
+        ui.set_media_page(0);
+        ui.set_media_browse_path(ModelRc::default());
+        ui.set_media_browse_titles(ModelRc::default());
         ui.set_editing_controls(false);
+        ui.set_show_advanced_controls(false);
         ui.set_entity_error("".into());
         ui.set_entity_results(ModelRc::default());
+        ui.set_history_points(ModelRc::default());
+        ui.set_history_caption("".into());
         ui.set_showing_results(false);
         ui.set_entity_result_message("".into());
     }
     ui.set_entity_image(camera.image.cloned().unwrap_or_default());
     ui.set_details_data(detail_tile.map_or_else(empty_details, |tile| {
-        detail_item(tile, settings, german, utc_offset, camera)
+        detail_item(
+            tile,
+            settings,
+            german,
+            utc_offset,
+            camera,
+            intercom_active,
+            intercom_pending,
+        )
     }));
     ui.set_details_open(detail_tile.is_some());
     control_adapter::render(ui, detail_tile, german);
+    control_adapter::render_media_groups(ui, Some(dashboard), detail_tile);
 }
 
 /// What the status line says about the Njörun integration; `None` when all is well.
@@ -531,11 +715,18 @@ fn connection_label(
     }
 }
 
-fn tile_item(tile: &EntityTile, german: bool, settings: &Settings) -> TileItem {
+fn tile_item(
+    tile: &EntityTile,
+    german: bool,
+    settings: &Settings,
+    camera: &CameraView,
+) -> TileItem {
     let feedback = tile.action_feedback.as_ref();
     let value = feedback_value(feedback, tile, german).unwrap_or_else(|| state_value(tile, german));
+    let (media_title, media_artist) = control_adapter::media_metadata(tile);
     TileItem {
         kind: tile_kind(tile).into(),
+        category: control_adapter::entity_category(tile).into(),
         action_enabled: tile.can_primary_action()
             && (tile.domain != njorun_app_core::EntityDomain::MediaPlayer
                 || njorun_app_core::media::controls(tile, german)
@@ -563,6 +754,15 @@ fn tile_item(tile: &EntityTile, german: bool, settings: &Settings) -> TileItem {
         unavailable: !tile.is_available(),
         stale: tile.is_stale,
         command_enabled: tile.command_enabled,
+        climate: control_adapter::climate_data(tile, german),
+        media_title: media_title.into(),
+        media_artist: media_artist.into(),
+        artwork: camera
+            .card_entity_id
+            .filter(|entity_id| *entity_id == tile.entity_id)
+            .and(camera.card_image)
+            .cloned()
+            .unwrap_or_default(),
     }
 }
 
@@ -580,6 +780,7 @@ fn tile_kind(tile: &EntityTile) -> &'static str {
         | EntityDomain::Button
         | EntityDomain::InputButton => "scene",
         EntityDomain::Sensor => "measurement",
+        EntityDomain::Climate => "climate",
         EntityDomain::MediaPlayer => "media",
         _ => "status",
     }
@@ -624,6 +825,8 @@ fn icon(kind: IconKind) -> EntityIcon {
 pub(crate) struct CameraView<'a> {
     pub image: Option<&'a slint::Image>,
     pub loading: bool,
+    pub card_entity_id: Option<&'a str>,
+    pub card_image: Option<&'a slint::Image>,
 }
 
 fn detail_item(
@@ -632,15 +835,22 @@ fn detail_item(
     german: bool,
     utc_offset: Option<i32>,
     camera: &CameraView,
+    intercom_active: bool,
+    intercom_pending: bool,
 ) -> DetailsItem {
     let reason = match tile.action_feedback.as_ref() {
         Some(ActionFeedback::Rejected { reason }) => reason.clone(),
         _ => String::new(),
     };
-    let update_time = tile
-        .state
-        .as_ref()
-        .and_then(|state| state.last_updated.as_deref())
+    let (timestamp, is_change) = tile.state.as_ref().map_or((None, false), |state| {
+        state
+            .last_changed
+            .as_deref()
+            .map_or((state.last_updated.as_deref(), false), |value| {
+                (Some(value), true)
+            })
+    });
+    let update_time = timestamp
         .map(|value| match utc_offset {
             Some(offset) => format_local_timestamp(value, offset, german),
             None => format_local_timestamp(value, 0, german) + " UTC",
@@ -663,6 +873,13 @@ fn detail_item(
             .unwrap_or_else(|| detail_value(tile, german))
             .into(),
         update_time: update_time.into(),
+        timestamp_label: match (is_change, german) {
+            (true, true) => "Zuletzt geändert",
+            (true, false) => "Last changed",
+            (false, true) => "Aktualisiert",
+            (false, false) => "Updated",
+        }
+        .into(),
         reason: reason.into(),
         attributes: detail_attributes(tile, german).into(),
         icon: icon(presentation::entity_icon(tile)),
@@ -670,7 +887,11 @@ fn detail_item(
         can_toggle: tile.domain.tap_behavior() == TapBehavior::Toggle,
         controls_enabled: tile.command_enabled
             || (tile.domain == EntityDomain::Camera && tile.is_available() && !tile.is_stale),
-        control: view.control.into(),
+        control: if tile.domain == EntityDomain::Climate {
+            "climate".into()
+        } else {
+            view.control.into()
+        },
         slider_action: slider.action.into(),
         slider_min: slider.min as f32,
         slider_max: slider.max as f32,
@@ -699,6 +920,10 @@ fn detail_item(
         )),
         camera_image: camera.image.cloned().unwrap_or_default(),
         camera_loading: camera.loading,
+        intercom_available: tile.domain == EntityDomain::Camera
+            && settings.intercom_camera == tile.entity_id,
+        intercom_active,
+        intercom_pending,
     }
 }
 
@@ -708,6 +933,7 @@ fn empty_details() -> DetailsItem {
         name: "".into(),
         value: "".into(),
         update_time: "".into(),
+        timestamp_label: "".into(),
         reason: "".into(),
         attributes: "".into(),
         icon: EntityIcon::Lightbulb,
@@ -730,5 +956,8 @@ fn empty_details() -> DetailsItem {
         actions: ModelRc::default(),
         camera_image: slint::Image::default(),
         camera_loading: false,
+        intercom_available: false,
+        intercom_active: false,
+        intercom_pending: false,
     }
 }

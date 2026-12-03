@@ -30,6 +30,9 @@ slint = { version = "=1.18.1", default-features = false, features = ["std", "bac
 slint-build = "=1.18.1"
 
 [dev-dependencies]
+log = "=0.4.35"
+base64 = "=0.23.1"
+sha2 = { version = "=0.10.9", default-features = false }
 i-slint-backend-testing = "=1.18.1"
 png = "=0.18.1"
 

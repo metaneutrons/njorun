@@ -135,6 +135,25 @@ fn old_records_get_camera_motion_defaults() {
 }
 
 #[test]
+fn intercom_camera_is_explicit_and_legacy_records_disable_it() {
+    let mut settings = Settings {
+        intercom_camera: "camera.front_door".into(),
+        ..Settings::default()
+    };
+    assert!(settings.is_valid(&["portrait"]));
+    settings.intercom_camera = "light.front_door".into();
+    assert!(!settings.is_valid(&["portrait"]));
+
+    let mut stored = serde_json::to_value(Settings::default()).expect("defaults");
+    stored
+        .as_object_mut()
+        .expect("object")
+        .remove("intercom_camera");
+    let decoded: Settings = serde_json::from_value(stored).expect("legacy record");
+    assert_eq!(decoded.intercom_camera, "");
+}
+
+#[test]
 fn split_palettes_fall_back_to_legacy_and_keep_high_contrast() {
     let mut legacy = serde_json::to_value(Settings::default()).expect("defaults");
     legacy["color_scheme"] = "warm".into();
@@ -227,7 +246,7 @@ fn legacy_contrast_migration_preserves_explicit_false_and_partial_palettes() {
         );
         let round_trip = serde_json::to_value(settings).expect("serialize normalized settings");
         assert!(
-            ["njorun", "graphite", "warm", "porcelain"].contains(
+            ["njorun", "graphite", "warm", "orange", "porcelain"].contains(
                 &round_trip["light_color_scheme"]
                     .as_str()
                     .expect("light field")
@@ -236,7 +255,7 @@ fn legacy_contrast_migration_preserves_explicit_false_and_partial_palettes() {
             case["name"]
         );
         assert!(
-            ["njorun", "graphite", "warm", "porcelain"].contains(
+            ["njorun", "graphite", "warm", "orange", "porcelain"].contains(
                 &round_trip["dark_color_scheme"]
                     .as_str()
                     .expect("dark field")

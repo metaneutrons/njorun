@@ -20,6 +20,7 @@ fn state(entity_id: &str, value: &str, attributes: Value) -> HaEntityState {
             .as_object()
             .map_or_default(|map| map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
         last_updated: None,
+        last_changed: None,
     }
 }
 

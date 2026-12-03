@@ -1,4 +1,4 @@
-// Four architectural colour families. Contrast and motion are independent preferences.
+// Five architectural colour families. Contrast and motion are independent preferences.
 export global Palette {
     in-out property <bool> dark: false;
     in-out property <string> scheme: "njorun";
@@ -7,43 +7,44 @@ export global Palette {
     private property <bool> graphite: root.scheme == "graphite";
     private property <bool> warm: root.scheme == "warm";
     private property <bool> porcelain: root.scheme == "porcelain";
+    private property <bool> orange: root.scheme == "orange";
     private property <bool> contrast: root.increased-contrast || root.scheme == "high_contrast";
 
     out property <color> page: root.dark
-        ? root.graphite ? #12181c : root.warm ? #1b1916 : root.porcelain ? #141618 : #101e22
-        : root.graphite ? #eff2f4 : root.warm ? #f6f1e8 : root.porcelain ? #f4f3ef : #eef4f1;
+        ? root.graphite ? #12181c : root.warm ? #1b1916 : root.porcelain ? #141618 : root.orange ? #191817 : #101e22
+        : root.graphite ? #eff2f4 : root.warm ? #f6f1e8 : root.porcelain ? #f4f3ef : root.orange ? #fff7f0 : #eef4f1;
     out property <color> surface: root.dark
-        ? root.graphite ? #20292f : root.warm ? #29251f : root.porcelain ? #202326 : #1b3035
-        : root.warm ? #fffdf8 : #ffffff;
+        ? root.graphite ? #20292f : root.warm ? #29251f : root.porcelain ? #202326 : root.orange ? #282421 : #1b3035
+        : root.warm ? #fffdf8 : root.orange ? #fffdfa : #ffffff;
     out property <color> surface-alt: root.dark
-        ? root.warm ? #343029 : root.graphite ? #2b363d : root.porcelain ? #2d3134 : #294047
-        : root.warm ? #eee6d9 : root.graphite ? #e3e9ed : root.porcelain ? #e8e8e3 : #e0ece6;
+        ? root.warm ? #343029 : root.graphite ? #2b363d : root.porcelain ? #2d3134 : root.orange ? #37302a : #294047
+        : root.warm ? #eee6d9 : root.graphite ? #e3e9ed : root.porcelain ? #e8e8e3 : root.orange ? #f6e6d9 : #e0ece6;
     out property <color> surface-pressed: root.dark
-        ? root.warm ? #464035 : root.graphite ? #3b4b56 : root.porcelain ? #41494b : #36565b
-        : root.warm ? #e7d9c4 : root.graphite ? #d3dfe7 : root.porcelain ? #d8e1dc : #c9e0d6;
+        ? root.warm ? #464035 : root.graphite ? #3b4b56 : root.porcelain ? #41494b : root.orange ? #4b4037 : #36565b
+        : root.warm ? #e7d9c4 : root.graphite ? #d3dfe7 : root.porcelain ? #d8e1dc : root.orange ? #edd4c1 : #c9e0d6;
     out property <color> text: root.dark
-        ? root.contrast ? #ffffff : root.warm ? #f8f0e4 : #f0f4f2
-        : root.contrast ? #101719 : root.warm ? #302c25 : #242c30;
+        ? root.contrast ? #ffffff : root.warm ? #f8f0e4 : root.orange ? #f7f2ed : #f0f4f2
+        : root.contrast ? #101719 : root.warm ? #302c25 : root.orange ? #2d251f : #242c30;
     out property <color> muted: root.dark
-        ? root.contrast ? #e2e9e7 : root.warm ? #c6bba9 : #b3c2c6
-        : root.contrast ? #303b40 : root.warm ? #685c4c : #53636a;
+        ? root.contrast ? #e2e9e7 : root.warm ? #c6bba9 : root.orange ? #c9b9ab : #b3c2c6
+        : root.contrast ? #303b40 : root.warm ? #685c4c : root.orange ? #6e5847 : #53636a;
     out property <color> subtle: root.muted;
     out property <color> placeholder: root.muted;
     out property <color> disabled: root.dark ? #8e9b9e : #68767b;
-    out property <color> icon: root.dark ? root.warm ? #d0c1aa : #b5c7cc : root.warm ? #6c5940 : #4b616b;
+    out property <color> icon: root.dark ? root.warm ? #d0c1aa : root.orange ? #d2c1b4 : #b5c7cc : root.warm ? #6c5940 : root.orange ? #77583f : #4b616b;
     out property <color> accent: root.dark
-        ? root.graphite ? #acd3ea : root.warm ? #eac38b : root.porcelain ? #a4cfc1 : #8de0c5
-        : root.graphite ? #325e79 : root.warm ? #785522 : root.porcelain ? #315d56 : #176c5d;
+        ? root.graphite ? #acd3ea : root.warm ? #eac38b : root.porcelain ? #a4cfc1 : root.orange ? #ff8a3d : #8de0c5
+        : root.graphite ? #325e79 : root.warm ? #785522 : root.porcelain ? #315d56 : root.orange ? #9d3c00 : #176c5d;
     out property <color> accent-line: root.accent;
     out property <color> accent-fill: root.dark
-        ? root.graphite ? #416f8a : root.warm ? #846139 : root.porcelain ? #456f64 : #257767
+        ? root.graphite ? #416f8a : root.warm ? #846139 : root.porcelain ? #456f64 : root.orange ? #ad4000 : #257767
         : root.accent;
     out property <color> accent-fill-pressed: root.accent-fill.darker(15%);
     out property <color> border: root.contrast ? root.dark ? #b5c5c8 : #526168
-        : root.dark ? root.warm ? #514b40 : #40545b : root.warm ? #d9cfbd : #cbd7d5;
+        : root.dark ? root.warm ? #514b40 : root.orange ? #5a493d : #40545b : root.warm ? #d9cfbd : root.orange ? #dfc4b0 : #cbd7d5;
     out property <color> selected-surface: root.dark
-        ? root.warm ? #463a27 : root.graphite ? #2b4556 : root.porcelain ? #30473f : #244b41
-        : root.warm ? #f1e3ca : root.graphite ? #dceaf3 : root.porcelain ? #e0ece6 : #d6eee2;
+        ? root.warm ? #463a27 : root.graphite ? #2b4556 : root.porcelain ? #30473f : root.orange ? #4a2c1d : #244b41
+        : root.warm ? #f1e3ca : root.graphite ? #dceaf3 : root.porcelain ? #e0ece6 : root.orange ? #ffe0cc : #d6eee2;
     out property <color> active-surface: root.selected-surface;
     out property <color> inactive-surface: root.surface-alt;
     out property <color> soft: root.surface-alt;
@@ -56,6 +57,7 @@ export global Palette {
     out property <color> danger-surface-pressed: root.dark ? #693134 : #f4cfca;
     out property <color> on-danger: root.error;
     out property <color> warning: root.dark ? #ffdb83 : #805000;
+    out property <color> heat: root.orange ? root.dark ? #ff7024 : #d94f00 : root.warning;
     out property <color> signal-on: root.accent;
     out property <color> signal-off: root.surface-alt;
     out property <color> signal-off-line: root.icon;

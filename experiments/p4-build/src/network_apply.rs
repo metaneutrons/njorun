@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use njorun_app_core::link::endpoint;
 use njorun_app_core::network::{EthernetConfig, Interface, Mode, NetworkConfig, WifiConfig};
 use njorun_app_core::network_message::{
-    plan, InterfaceState, Outcome, Pending, Plan, Request, State,
+    InterfaceState, Outcome, Pending, Plan, Request, State, plan,
 };
 use njorun_app_core::trial::{Proof, Reason, Step, Stored, Trial};
 
@@ -61,6 +61,12 @@ static ATTEMPT: Mutex<Option<Attempt>> = Mutex::new(None);
 /// The result that waits to be reported, kept in memory as well so that asking for it on every
 /// pass of the session loop does not read flash. `None` outside means not read yet.
 static PENDING: Mutex<Option<Option<Pending>>> = Mutex::new(None);
+
+/// Reserve ESP-IDF's lazily allocated pthread mutexes before TLS uses internal RAM.
+pub(crate) fn init() {
+    drop(attempt());
+    drop(pending_cache());
+}
 
 fn pending_cache() -> std::sync::MutexGuard<'static, Option<Option<Pending>>> {
     PENDING

@@ -19,6 +19,12 @@ pub struct ServiceCall {
 }
 
 impl ServiceCall {
+    /// Library queries must not lock transport controls or acknowledge playback actions.
+    #[must_use]
+    pub fn is_media_query(&self) -> bool {
+        self.domain == "media_player" && matches!(self.service, "browse_media" | "search_media")
+    }
+
     pub(crate) const fn new(domain: &'static str, service: &'static str, data: Value) -> Self {
         Self {
             domain,
@@ -634,6 +640,7 @@ mod tests {
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect(),
                 last_updated: None,
+                last_changed: None,
             }),
             is_stale: false,
             command_enabled: true,

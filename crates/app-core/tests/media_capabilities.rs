@@ -45,6 +45,7 @@ fn tile(state: &str, features: u64, attributes: Value) -> EntityTile {
                 .chain(attributes)
                 .collect(),
             last_updated: None,
+            last_changed: None,
         }),
         is_stale: false,
         command_enabled: true,
@@ -103,6 +104,7 @@ fn feature_bits_offer_each_supported_media_control() {
             "is_volume_muted": false,
             "shuffle": true,
             "repeat": "all",
+            "media_position": 0,
             "media_duration": 600
         }),
     );
@@ -342,6 +344,102 @@ fn slider_toggles_and_selects_revalidate_values() {
             "accepted malformed {key} value {value}"
         );
     }
+}
+
+#[test]
+fn missing_media_attributes_stay_unknown_and_seek_slider_requires_metadata() {
+    let player = tile(
+        "playing",
+        VOLUME_SET | VOLUME_MUTE | SEEK | SHUFFLE_SET | REPEAT_SET,
+        json!({}),
+    );
+    let controls = media::controls(&player, false);
+    for key in [
+        "media_volume",
+        "media_mute",
+        "media_shuffle",
+        "media_repeat",
+    ] {
+        let control = controls
+            .iter()
+            .find(|control| control.key == key)
+            .unwrap_or_else(|| panic!("missing advertised control {key}"));
+        assert_eq!(control.value, Value::Null, "unexpected default for {key}");
+    }
+    assert!(!controls.iter().any(|control| control.key == "media_seek"));
+
+    for attributes in [
+        json!({"media_duration": 60}),
+        json!({"media_position": 10}),
+        json!({"media_duration": 0, "media_position": 0}),
+        json!({"media_duration": -1, "media_position": 10}),
+    ] {
+        let player = tile("playing", SEEK, attributes);
+        assert!(
+            !controls_for(&player).contains(&"media_seek"),
+            "showed SEEK without a usable duration and position"
+        );
+    }
+
+    let known = tile(
+        "playing",
+        SEEK,
+        json!({"media_duration": 60, "media_position": 10}),
+    );
+    let seek = media::controls(&known, false)
+        .into_iter()
+        .find(|control| control.key == "media_seek")
+        .unwrap();
+    assert_eq!(seek.value, json!(10.0));
+    assert_eq!(seek.maximum, 60.0);
+
+    // Service planning remains available without presentation metadata and uses a bounded
+    // generic seek range when HA has no usable duration.
+    let generic = tile("playing", SEEK, json!({}));
+    assert_eq!(
+        call(&generic, "media_seek", &json!(2_400)).3,
+        json!({"seek_position": 2_400.0})
+    );
+    assert_eq!(
+        media::plan(&generic, "media_seek", &json!(2_678_401)),
+        Err(ActionError::InvalidValue)
+    );
+}
+
+#[test]
+fn missing_volume_mute_shuffle_and_repeat_are_unknown_even_with_invalid_attributes() {
+    let player = tile(
+        "playing",
+        VOLUME_SET | VOLUME_MUTE | SHUFFLE_SET | REPEAT_SET,
+        json!({
+            "volume_level": "unknown",
+            "is_volume_muted": 0,
+            "shuffle": "unknown",
+            "repeat": "sometimes"
+        }),
+    );
+    let controls = media::controls(&player, false);
+    for key in [
+        "media_volume",
+        "media_mute",
+        "media_shuffle",
+        "media_repeat",
+    ] {
+        let control = controls
+            .iter()
+            .find(|control| control.key == key)
+            .unwrap_or_else(|| panic!("missing advertised control {key}"));
+        assert_eq!(control.value, Value::Null, "invented a value for {key}");
+    }
+
+    // A user-selected value is still validated and can be planned without a current value.
+    assert!(media::plan(&player, "media_mute", &json!(true)).is_ok());
+    assert!(media::plan(&player, "media_shuffle", &json!(true)).is_ok());
+    assert!(media::plan(&player, "media_repeat", &json!("off")).is_ok());
+    assert_eq!(
+        media::plan(&player, "media_repeat", &json!("sometimes")),
+        Err(ActionError::InvalidValue)
+    );
 }
 
 #[test]
@@ -668,6 +766,9 @@ fn media_view_uses_ha_attributes_and_advances_position_from_rfc3339_timestamp() 
         }),
     );
     assert_eq!(media::view(&utc_offset, 15.0).elapsed_seconds, Some(24.0));
+    let mut stale = utc_offset;
+    stale.is_stale = true;
+    assert_eq!(media::view(&stale, 15.0).elapsed_seconds, Some(9.0));
 
     let paused = tile(
         "paused",
@@ -700,4 +801,46 @@ fn wrong_domain_and_unknown_action_are_rejected() {
         media::plan(&player, "media_play", &json!({"extra": true})),
         Err(ActionError::InvalidValue)
     );
+}
+
+#[test]
+fn artwork_identity_tracks_content_without_following_volume_changes() {
+    let original = tile(
+        "playing",
+        0,
+        json!({
+            "entity_picture":"/api/media_player_proxy/media_player.den",
+            "media_content_id":"track:1", "media_title":"First track", "volume_level":0.4
+        }),
+    );
+    let identity = media::artwork_identity(&original).expect("artwork identity");
+    let mut changed = original;
+    changed
+        .state
+        .as_mut()
+        .unwrap()
+        .attributes
+        .insert("volume_level".into(), json!(0.8));
+    assert_eq!(media::artwork_identity(&changed), Some(identity));
+    changed
+        .state
+        .as_mut()
+        .unwrap()
+        .attributes
+        .insert("media_content_id".into(), json!("track:2"));
+    assert_ne!(media::artwork_identity(&changed), Some(identity));
+    changed
+        .state
+        .as_mut()
+        .unwrap()
+        .attributes
+        .insert("entity_picture".into(), json!(""));
+    assert_eq!(media::artwork_identity(&changed), None);
+    changed
+        .state
+        .as_mut()
+        .unwrap()
+        .attributes
+        .insert("media_image_url".into(), json!("/api/image/cover"));
+    assert!(media::artwork_identity(&changed).is_some());
 }

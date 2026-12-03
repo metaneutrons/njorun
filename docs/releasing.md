@@ -1,6 +1,8 @@
-# Releasing firmware
+# Releasing Njörun
 
-Firmware ships through GitHub Releases with an Ed25519-signed manifest
+The Home Assistant integration and firmware ship through the same versioned
+GitHub Release. HACS installs the integration from the deterministic
+`njorun.zip` asset. Firmware uses an Ed25519-signed manifest
 (decision D7 in [plan 003](plans/003-d1001-ha-management.md); format in
 [protocol 003](protocols/003-firmware-manifest.md)). The
 [Release workflow](../.github/workflows/release.yml) builds, signs and publishes.
@@ -22,8 +24,11 @@ version and the hardware revision. It then:
 3. **publish** (protected environment `release`): stops at once if the secret
    `RELEASE_SIGNING_KEY` is absent, builds `factory.bin` and `app.bin` with the
    pinned `espflash`, writes and signs `manifest.json`, verifies the result with
-   the repository's public keys, and creates the GitHub Release (a prerelease for
-   `beta`) with the images, the manifest and the signature.
+   the repository's public keys, builds and verifies `njorun.zip`, and creates
+   the GitHub Release (a prerelease for `beta`) with the integration archive,
+   images, manifest and signature. It downloads the published HACS asset again,
+   compares it byte-for-byte with the locally verified archive, verifies its
+   release version and checks the release target commit.
 
 The tool is `scripts/release/release.py` (`keygen`, `build`, `verify`). To check a
 downloaded release:
@@ -32,6 +37,25 @@ downloaded release:
 uv run --locked python scripts/release/release.py verify --dir ./release \
   --hardware-revision 1 --partition-table experiments/p4-build/partitions.d1001.csv
 ```
+
+The HACS packager is `scripts/release/hacs.py`. It takes only tracked regular
+files below `custom_components/njorun`, stores them at the ZIP root with fixed
+metadata, injects the release version into the archived `manifest.json` without
+changing the source tree, and rejects extra or generated files. Build and verify
+an archive locally with:
+
+```sh
+uv run --locked --no-dev python scripts/release/hacs.py build \
+  --version 0.1.0-beta.1 --out ./njorun.zip
+uv run --locked --no-dev python scripts/release/hacs.py verify \
+  --version 0.1.0-beta.1 --archive ./njorun.zip
+```
+
+The root `hacs.json` selects this asset, requires Home Assistant 2026.11.0 or
+newer, and hides the default branch. HACS therefore offers only immutable GitHub
+releases. Before submitting Njörun for HACS default-store inclusion, publish a
+full stable GitHub release after HACS and Hassfest pass; default listing is a
+separate upstream pull request.
 
 ## One-time setup by the owner
 
@@ -57,7 +81,8 @@ uv run --locked python scripts/release/release.py verify --dir ./release \
 5. For stable releases, release-please is not wired yet. Until it is, the
    maintainer passes the version it will name.
 
-The first dispatch should be a `beta`, to see the whole path work before a stable.
+The first dispatch should be a `beta`, to qualify the complete release path
+before a stable. HACS default-store submission waits for a stable release.
 
 ## Forks and self-built firmware
 
@@ -76,6 +101,17 @@ Python verifier is `custom_components/njorun/firmware_manifest.py`, run against 
 fixture. It ships a copy of the public keys, `custom_components/njorun/release-keys.json`:
 copy `protocol/release-keys.json` over it whenever the keys change (a test fails
 otherwise). A fork also changes `REPOSITORY` in `custom_components/njorun/firmware.py`.
+
+## Current D1001 layout
+
+`d1001-32m-2xota15` has two 15 MiB OTA slots and a 1.875 MiB LittleFS asset partition.
+The 14 MiB layout cannot migrate through an application-only OTA: its second-slot and asset
+addresses differ. Publish a factory artifact for USB migration, reset OTA selection metadata
+and reinitialize the moved asset range while preserving NVS credentials unless the user
+requested a reset. See [asset migration](assets.md#migration-from-the-14-mib-slot-layout).
+CI derives image budgets from the CSV and checks that firmware, workflow and capability fixture
+use the same layout identity. Recovery for smaller-flash devices is tracked separately in
+[issue #132](https://github.com/metaneutrons/njorun/issues/132).
 
 ## What still needs the owner or later items
 

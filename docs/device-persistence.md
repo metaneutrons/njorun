@@ -42,7 +42,7 @@ the update mechanism that uses them belongs to M3. The stored settings drive all
 at start, so the tablet looks and behaves as configured before Home Assistant answers.
 Once the tablet is paired the panel no longer offers language, orientation, theme or
 colour-scheme editing. Home Assistant exposes independent light/dark selects for
-`njorun`, `graphite`, `warm` and `porcelain`, plus increased contrast and reduced
+`njorun`, `graphite`, `warm`, `orange` and `porcelain`, plus increased contrast and reduced
 motion. Panel-specific device/room names and room icons are persisted in the same
 settings record. Legacy paired schemes migrate to both choices; the old high-contrast
 scheme becomes Njörun with increased contrast. No HA entity is renamed.

@@ -165,7 +165,16 @@ class Admin:
             message = await self.socket.receive_json(timeout=20)
             if message.get("id") == command["id"]:
                 check(message.get("type") == "result", "Unexpected admin response")
-                check(message.get("success") is success, "Admin request result differed from expectation")
+                error = message.get("error")
+                code = error.get("code") if isinstance(error, dict) else None
+                # The server's revision conflict marker is safe to report. Other
+                # error messages can include values from the fixture.
+                if isinstance(error, dict) and error.get("message") == "Configuration changed; refresh and retry":
+                    code = "revision_conflict"
+                check(
+                    message.get("success") is success,
+                    f"Unexpected admin result for {command['type']} (error code: {code})",
+                )
                 return message.get("result") if success else message.get("error")
 
     async def configure(self, operation, **arguments):
@@ -964,9 +973,13 @@ def edit_profile_via_options_flow(base_url, access_token, entry_id, profile, lam
         values,
         access_token,
     )
+    error_fields = sorted(result.get("errors", {}))
+    if not error_fields:
+        message = result.get("message", "")
+        error_fields = sorted(key for key in field_names if key and f"['{key}']" in message)
     check(
         status == 200 and result.get("type") == "create_entry",
-        "HA rejected the native profile options form",
+        f"HA rejected the native profile options form (HTTP {status}, fields {error_fields})",
     )
     return result
 
@@ -1257,6 +1270,17 @@ async def exercise(
         flow.get("type") == "create_entry",
         "Njörun setup must finish in one step without asking questions",
     )
+    status, duplicate = probe.post_json(
+        base_url,
+        "/api/config/config_entries/flow",
+        {"handler": "njorun"},
+        tokens["access_token"],
+    )
+    check(
+        status == 200 and duplicate.get("type") == "abort"
+        and duplicate.get("reason") == "already_configured",
+        "Njörun accepted a second integration entry",
+    )
     status, entries = probe.http_request(
         base_url,
         "/api/config/config_entries/entry?domain=njorun",
@@ -1305,7 +1329,8 @@ async def exercise(
                 binding = await admin.request({"type": "njorun/enroll", "tablet_id": tablet_id,
                     "name": tablet_id.title(), "profile_id": profile_id,
                     "tablet_public_key": identity["public_key"], "expected_revision": state["revision"],
-                    "capabilities": {"orientations": ["portrait", "landscape"], "brightness": True}})
+                    "capabilities": {"orientations": ["portrait", "landscape"], "brightness": True,
+                                     "live": ["notifications"]}})
                 device_tokens, client_id = device_credentials(base_url, username, password, tablet_id)
                 credentials_path = state_dir / "credentials.json"
                 private_json(credentials_path, {"ha_url": base_url, "access_token": device_tokens["access_token"],
@@ -1313,9 +1338,11 @@ async def exercise(
                     "tablet_id": tablet_id, "binding_id": binding["binding_id"],
                     "tablet_private_key": identity["private_key"], "ha_public_key": binding["ha_public_key"]})
                 simulator = Simulator(binary, credentials_path, state_dir)
-                simulator.start()
                 simulators.append(simulator)
             try:
+                # Set up all tab names, profiles and capabilities before connecting.
+                for simulator in simulators:
+                    simulator.start()
                 initial_snapshot = await admin.request({"type": "njorun/list"})
                 initial_brightness = {"one": 80, "two": 80, "three": 40}
                 for tablet_id, simulator in zip(("one", "two", "three"), simulators):

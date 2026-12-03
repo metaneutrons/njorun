@@ -14,10 +14,12 @@ component_dirs = [
     "components/njorun_d1001",
     "components/esp_io_expander_pca9535",
 ]
-bindings_header = "components/njorun_d1001/bindings.h"
+bindings_header = "components/njorun_d1001/include/njorun_d1001.h"
 bindings_module = "d1001"
 
 [dependencies]
+base64 = "=0.23.1"
+chacha20poly1305 = { version = "=0.10.1", default-features = false }
 esp-idf-sys = { version = "=0.38.1", git = "https://github.com/esp-rs/esp-idf", rev = "64f829959cfe2771b1168d2790939fcc050372ab" }
 jpeg-decoder = { version = "=0.3.2", default-features = false }
 png = { version = "=0.18.1", default-features = false }
@@ -27,7 +29,7 @@ njorun-management = { path = "../../crates/management", version = "=0.1.0" }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 sha2 = "=0.11.1"
-slint = { version = "=1.18.1", default-features = false, features = ["compat-1-2", "unsafe-single-threaded", "libm", "renderer-software"] }
+slint = { version = "=1.18.1", default-features = false, features = ["compat-1-2", "unsafe-single-threaded", "libm", "renderer-software", "software-renderer-path"] }
 url = "=2.5.9"
 
 [build-dependencies]
@@ -38,7 +40,13 @@ slint-build = "=1.18.1"
 unsafe_code = "deny"
 
 # Slint 1.18.1 embeds glyphs in HashSet order, so builds with bundled fonts are
-# not reproducible. This copy applies slint-ui/slint#13738 (stable order).
-# Remove it, and the vendor directory, once Slint 1.19 is released and pinned.
+# not reproducible. This compiler copy applies slint-ui/slint#13738 (stable order).
+# Remove it once the fix is present in the pinned Slint.
 [patch.crates-io]
 i-slint-compiler = { path = "vendor/i-slint-compiler" }
+
+# Keep the shared Slint UI and codecs within the 15 MiB OTA slots without
+# reducing runtime optimization or consuming the user asset partition.
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use log::{LevelFilter, Log, Metadata, Record};
 use njorun_app_core::logging::{
-    format_line, loki_push, parse_line, wall_nanos, Entry, Level, Origin, SinkSetting,
+    Entry, Level, Origin, SinkSetting, format_line, loki_push, parse_line, wall_nanos,
 };
 
 use crate::board;
@@ -111,7 +111,7 @@ pub(crate) fn init() {
         .filter(|_| njorun_app_core::logging::is_crash_reset(&board::reset_reason()));
     let origin = Origin {
         host: format!("njorun-{}", board::station_mac()),
-        firmware: concat!(env!("CARGO_PKG_VERSION"), "-d1001").to_owned(),
+        firmware: crate::ota::VERSION.to_owned(),
         boot: board::log_boot(),
     };
     log::info!(target: "log", "boot {} on {} ({})", origin.boot, origin.host, origin.firmware);

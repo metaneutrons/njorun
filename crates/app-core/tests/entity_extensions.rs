@@ -15,6 +15,7 @@ fn tile(domain: EntityDomain, bits: u64) -> EntityTile {
             state: "idle".into(),
             attributes: serde_json::from_value(json!({"supported_features":bits})).unwrap(),
             last_updated: None,
+            last_changed: None,
         }),
         command_enabled: true,
         is_stale: false,

@@ -1,7 +1,10 @@
 //! Native simulator runs the same core state and HA management session in GUI and
 //! headless qualification modes. No hardware support is implied.
+#![cfg_attr(test, recursion_limit = "256")]
 
 use njorun_app_core::{Dashboard, settings::AppliedSettings};
+
+pub use njorun_app_core::notifications::delivery::{NotificationDelivery, NotificationReceipt};
 
 /// Native UI and automated qualification share these commands.
 #[derive(Debug, serde::Deserialize)]
@@ -13,11 +16,19 @@ pub enum RuntimeCommand {
         entity_id: String,
         action: njorun_app_core::DetailAction,
     },
+    /// A browse/search request, correlated independently from playback actions.
+    MediaQuery {
+        entity_id: String,
+        action: njorun_app_core::DetailAction,
+        generation: i32,
+    },
     FetchImage {
         entity_id: String,
         path: String,
     },
     SettingsApplied(u64),
+    /// UI admission result, not a human read receipt.
+    NotificationResult(NotificationReceipt),
     Stop,
 }
 
@@ -25,6 +36,7 @@ pub enum RuntimeCommand {
 #[derive(Debug, serde::Serialize)]
 #[serde(tag = "event", content = "payload", rename_all = "snake_case")]
 pub enum RuntimeEvent {
+    Notification(NotificationDelivery),
     Dashboard(Dashboard),
     Settings(Box<AppliedSettings>),
     Status(String),
@@ -36,6 +48,16 @@ pub enum RuntimeEvent {
     },
     ActionError {
         entity_id: String,
+        message: String,
+    },
+    MediaQueryResult {
+        entity_id: String,
+        generation: i32,
+        value: serde_json::Value,
+    },
+    MediaQueryError {
+        entity_id: String,
+        generation: i32,
         message: String,
     },
     Image {
