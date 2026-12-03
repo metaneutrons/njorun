@@ -35,12 +35,18 @@ use generated::{
 #[path = "control_adapter.rs"]
 mod control_adapter;
 #[cfg(test)]
+#[path = "../tests/support/entity_controls.rs"]
+mod entity_controls_tests;
+#[cfg(test)]
 #[path = "../../../experiments/p4-build/src/notifications.rs"]
 mod firmware_notifications;
 #[path = "notification_view.rs"]
 mod notification_view;
 #[path = "notifications.rs"]
 mod notifications;
+#[cfg(test)]
+#[path = "../tests/support/player_visuals.rs"]
+mod player_visuals_tests;
 #[cfg(feature = "qualification")]
 use generated::{CommissioningWindow, InstanceItem, WifiItem};
 

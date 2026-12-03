@@ -1,16 +1,18 @@
 //! Exercises the generated entity controls through the same adapter and Slint components used
 //! by the simulator, then writes compact review frames to `target/entity-controls-review`.
-#![recursion_limit = "256"]
-
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::mpsc;
 
 use jiff::Timestamp;
 use njorun_app_core::controls;
-use njorun_app_core::{DetailAction, EntityDomain, EntityTile, HaEntityState};
+use njorun_app_core::{
+    ConnectionStatus, Dashboard, DetailAction, EntityDomain, EntityTile, HaEntityState, Room,
+    RoomId,
+};
 use serde_json::{Value, json};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
 use slint::platform::{Platform, PlatformError, WindowAdapter};
@@ -19,39 +21,12 @@ use slint::{
     SharedString, VecModel,
 };
 
-slint::slint! {
-    import {
-        MainWindow,
-        DetailsItem,
-        EntityIcon,
-        EntityPresentationData,
-        ControlItem,
-        InputItem,
-        ResultItem,
-        PlayerData,
-        ClimateData,
-        RoomItem,
-        TileItem,
-    } from "../ui/main.slint";
-    export {
-        MainWindow,
-        DetailsItem,
-        EntityIcon,
-        EntityPresentationData,
-        ControlItem,
-        InputItem,
-        ResultItem,
-        PlayerData,
-        ClimateData,
-        RoomItem,
-        TileItem
-    }
-}
-
-#[path = "../src/control_adapter.rs"]
-#[allow(dead_code)]
-// This suite exercises entity controls; player-specific paths have their own suite.
-mod control_adapter;
+use super::generated::{
+    ClimateData, ControlItem, DetailsItem, EntityIcon, InputItem, MainWindow, ResultItem, RoomItem,
+    TileItem,
+};
+use super::{ViewState, apply_runtime_event, control_adapter, update_entity_image};
+use crate::{RuntimeCommand, RuntimeEvent};
 
 struct TestPlatform {
     window: Rc<MinimalSoftwareWindow>,
@@ -499,6 +474,268 @@ const fn state_for(domain: EntityDomain) -> &'static str {
         EntityDomain::Timer => "active",
         _ => "on",
     }
+}
+
+#[test]
+fn sparse_domain_snapshots_keep_localized_labels_and_disable_unavailable_controls() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform { window })).expect("set renderer");
+    let ui = MainWindow::new().expect("create simulator window");
+    ui.set_german(true);
+
+    for domain in all_domains() {
+        let tile = fixture(domain, state_for(domain), u64::MAX, false);
+        control_adapter::render(&ui, Some(&tile), true);
+        let configured = ui.get_entity_presentation();
+        assert!(!configured.eyebrow.is_empty(), "{domain:?}");
+
+        let mut sparse = tile;
+        let state = sparse.state.as_mut().expect("fixture state");
+        state.attributes.clear();
+        control_adapter::render(&ui, Some(&sparse), true);
+        let projected = ui.get_entity_presentation();
+        assert_eq!(projected.eyebrow, configured.eyebrow, "{domain:?}");
+        assert_eq!(projected.family, configured.family, "{domain:?}");
+        assert!(!projected.headline.is_empty(), "{domain:?}");
+
+        let unavailable = fixture(domain, "unavailable", 0, false);
+        control_adapter::render(&ui, Some(&unavailable), true);
+        assert_eq!(
+            ui.get_entity_presentation().headline.as_str(),
+            "Nicht verfügbar",
+            "{domain:?}"
+        );
+        if !matches!(domain, EntityDomain::Sensor | EntityDomain::BinarySensor) {
+            assert!(!ui.get_controls_available(), "{domain:?}");
+        }
+    }
+
+    for (domain, state, expected) in [
+        (EntityDomain::AssistSatellite, "listening", "Hört zu"),
+        (EntityDomain::AssistSatellite, "responding", "Antwortet"),
+        (EntityDomain::Stt, "idle", "Provider verfügbar"),
+        (EntityDomain::Zone, "1", "1 anwesend"),
+        (EntityDomain::Zone, "3", "3 anwesend"),
+        (EntityDomain::Schedule, "off", "Inaktiv"),
+    ] {
+        let tile = fixture(domain, state, 0, false);
+        control_adapter::render(&ui, Some(&tile), true);
+        assert_eq!(ui.get_entity_presentation().headline.as_str(), expected);
+    }
+}
+
+#[test]
+fn library_thumbnails_follow_the_visible_page_and_matching_response() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform { window })).expect("set renderer");
+    let ui = MainWindow::new().expect("create simulator window");
+    ui.set_details_open(true);
+    ui.set_media_section("library".into());
+
+    let children = (0..7)
+        .map(|index| {
+            json!({
+                "media_content_id": format!("library/track-{index}"),
+                "media_content_type": "music",
+                "thumbnail": if matches!(index, 0 | 6) {
+                    format!("/api/thumbnail/{index}")
+                } else {
+                    String::new()
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    control_adapter::response(&ui, &json!({"children": children}));
+
+    assert_eq!(
+        control_adapter::next_media_thumbnail(&ui),
+        Some((0, "/api/thumbnail/0".into()))
+    );
+    assert_eq!(control_adapter::next_media_thumbnail(&ui), None);
+    assert!(!control_adapter::apply_media_thumbnail(
+        &ui,
+        0,
+        "/api/thumbnail/replaced",
+        overview_artwork()
+    ));
+    assert!(control_adapter::apply_media_thumbnail(
+        &ui,
+        0,
+        "/api/thumbnail/0",
+        overview_artwork()
+    ));
+    assert_eq!(
+        ui.get_entity_results()
+            .row_data(0)
+            .unwrap()
+            .thumbnail
+            .size()
+            .width,
+        32
+    );
+
+    ui.set_media_page(1);
+    assert_eq!(
+        control_adapter::next_media_thumbnail(&ui),
+        Some((6, "/api/thumbnail/6".into()))
+    );
+    assert_eq!(
+        ui.get_entity_results()
+            .row_data(0)
+            .unwrap()
+            .thumbnail
+            .size()
+            .width,
+        0
+    );
+    assert!(!control_adapter::apply_media_thumbnail(
+        &ui,
+        0,
+        "/api/thumbnail/0",
+        overview_artwork()
+    ));
+    ui.set_media_page(0);
+    assert_eq!(
+        control_adapter::next_media_thumbnail(&ui),
+        Some((0, "/api/thumbnail/0".into()))
+    );
+}
+
+#[test]
+fn detail_responses_keep_ha_structure_order_and_display_limits() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform { window })).expect("set renderer");
+    let ui = MainWindow::new().expect("create simulator window");
+    let door = fixture(EntityDomain::BinarySensor, "on", 0, false);
+    control_adapter::render(&ui, Some(&door), false);
+    control_adapter::response(
+        &ui,
+        &json!({"response":{"binary_sensor.sample":[
+            {"s":"off","lc":1_794_733_200.0},
+            {"s":"on","lc":1_794_736_800.0}
+        ]}}),
+    );
+    let history = ui.get_history_points();
+    assert_eq!(history.row_count(), 2);
+    assert!(history.row_data(0).unwrap().fraction < 0.1);
+    assert!(history.row_data(1).unwrap().fraction > 0.9);
+
+    let calendar = fixture(EntityDomain::Calendar, "off", 0, false);
+    control_adapter::render(&ui, Some(&calendar), false);
+    control_adapter::response(
+        &ui,
+        &json!({"response":{"calendar.sample":{"events":[
+            {"summary":"Garden check","start":{"date":"2026-12-03"}},
+            {"summary":"Delivery","start":{"dateTime":"2026-12-03T11:00:00+01:00"}}
+        ]}}}),
+    );
+    let events = ui.get_entity_results();
+    assert_eq!(events.row_count(), 2);
+    let all_day = events.row_data(0).unwrap();
+    assert_eq!(all_day.title, "Garden check");
+    assert_eq!(all_day.subtitle, "start: 2026-12-03");
+    let timed = events.row_data(1).unwrap();
+    assert_eq!(timed.title, "Delivery");
+    assert_eq!(timed.subtitle, "start: 2026-12-03T11:00:00+01:00");
+
+    let conversation = fixture(EntityDomain::Conversation, "idle", 0, false);
+    control_adapter::render(&ui, Some(&conversation), true);
+    ui.set_german(true);
+    control_adapter::response(&ui, &json!({"text":"ä".repeat(801)}));
+    let text = ui.get_entity_results();
+    assert_eq!(text.row_count(), 2);
+    assert_eq!(text.row_data(0).unwrap().subtitle.chars().count(), 800);
+    assert_eq!(text.row_data(1).unwrap().subtitle, "ä");
+
+    control_adapter::response(&ui, &json!({"items": vec!["Ergebnis"; 201]}));
+    assert_eq!(ui.get_entity_results().row_count(), 200);
+    assert_eq!(ui.get_entity_result_message(), "Die ersten 200 Ergebnisse");
+    control_adapter::response(&ui, &json!({"items": []}));
+    assert_eq!(ui.get_entity_results().row_count(), 0);
+    assert_eq!(ui.get_entity_result_message(), "Keine Ergebnisse");
+}
+
+#[test]
+fn camera_snapshot_replies_cannot_replace_the_newly_selected_image() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform { window })).expect("set renderer");
+    let ui = MainWindow::new().expect("create simulator window");
+    let size = PhysicalSize::new(800, 1280);
+    let room = RoomId::Area("hall".to_owned());
+    let camera = fixture(EntityDomain::Camera, "idle", 0, false);
+    let image = fixture(EntityDomain::Image, "2026-12-03T11:00:00+01:00", 0, false);
+    let camera_id = camera.entity_id.clone();
+    let image_id = image.entity_id.clone();
+    let state = Rc::new(RefCell::new(ViewState::new()));
+    state.borrow_mut().dashboard = Some(Dashboard {
+        connection: ConnectionStatus::Ready,
+        is_stale: false,
+        rooms: vec![Room {
+            id: room,
+            name: "Hall".to_owned(),
+            entities: vec![camera, image],
+        }],
+    });
+    let (commands, requests) = mpsc::sync_channel(2);
+
+    state.borrow_mut().selected_entity = Some(camera_id.clone());
+    update_entity_image(&ui, &state, &commands);
+    let Ok(RuntimeCommand::FetchImage { entity_id, path }) = requests.try_recv() else {
+        panic!("expected a camera snapshot request");
+    };
+    assert_eq!(entity_id, camera_id);
+    assert_eq!(path, format!("/api/camera_proxy/{camera_id}"));
+
+    let mut png_bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png_bytes, 1, 1);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("PNG header");
+        writer.write_image_data(&[12, 72, 152]).expect("PNG pixel");
+    }
+    state.borrow_mut().selected_entity = Some(image_id.clone());
+    update_entity_image(&ui, &state, &commands);
+    assert!(matches!(
+        requests.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+    apply_runtime_event(
+        &ui,
+        &state,
+        size,
+        RuntimeEvent::Image {
+            entity_id,
+            path,
+            result: Ok(png_bytes.clone()),
+        },
+    );
+    assert_eq!(state.borrow().entity_image.size().width, 0);
+    assert_eq!(state.borrow().image_status, "Loading image…");
+
+    update_entity_image(&ui, &state, &commands);
+    let Ok(RuntimeCommand::FetchImage { entity_id, path }) = requests.try_recv() else {
+        panic!("expected an image entity request");
+    };
+    assert_eq!(entity_id, image_id);
+    assert_eq!(path, format!("/api/image_proxy/{image_id}"));
+    apply_runtime_event(
+        &ui,
+        &state,
+        size,
+        RuntimeEvent::Image {
+            entity_id,
+            path,
+            result: Ok(png_bytes),
+        },
+    );
+    assert_eq!(state.borrow().entity_image.size().width, 1);
+    assert_eq!(state.borrow().image_status, "");
+    update_entity_image(&ui, &state, &commands);
+    assert!(matches!(
+        requests.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
 }
 
 #[test]

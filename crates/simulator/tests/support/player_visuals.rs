@@ -1,6 +1,4 @@
 //! Native screenshot qualification for the media player and its library states.
-#![recursion_limit = "256"]
-
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
@@ -21,30 +19,8 @@ use slint::{
     SharedString, VecModel,
 };
 
-slint::slint! {
-    import {
-        MainWindow,
-        DetailsItem,
-        EntityIcon,
-        ControlItem,
-        InputItem,
-        ResultItem,
-        PlayerData,
-    } from "../ui/main.slint";
-    export {
-        MainWindow,
-        DetailsItem,
-        EntityIcon,
-        ControlItem,
-        InputItem,
-        ResultItem,
-        PlayerData,
-    }
-}
-
-#[path = "../src/control_adapter.rs"]
-#[allow(dead_code)] // The native preview does not need to drive dashboard media-group choices.
-mod control_adapter;
+use super::control_adapter;
+use super::generated::{DetailsItem, EntityIcon, MainWindow};
 
 const ALL_FEATURES: u64 = (1 << 23) - 1;
 const PALETTES: [&str; 5] = ["njorun", "graphite", "warm", "orange", "porcelain"];

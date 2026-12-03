@@ -1,5 +1,6 @@
 //! Native simulator runs the same core state and HA management session in GUI and
 //! headless qualification modes. No hardware support is implied.
+#![cfg_attr(test, recursion_limit = "256")]
 
 use njorun_app_core::{Dashboard, settings::AppliedSettings};
 
