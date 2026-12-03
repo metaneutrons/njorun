@@ -1270,6 +1270,17 @@ async def exercise(
         flow.get("type") == "create_entry",
         "Njörun setup must finish in one step without asking questions",
     )
+    status, duplicate = probe.post_json(
+        base_url,
+        "/api/config/config_entries/flow",
+        {"handler": "njorun"},
+        tokens["access_token"],
+    )
+    check(
+        status == 200 and duplicate.get("type") == "abort"
+        and duplicate.get("reason") == "already_configured",
+        "Njörun accepted a second integration entry",
+    )
     status, entries = probe.http_request(
         base_url,
         "/api/config/config_entries/entry?domain=njorun",
