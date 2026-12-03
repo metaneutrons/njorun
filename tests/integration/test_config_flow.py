@@ -18,9 +18,10 @@ sys.modules[PACKAGE_NAME] = package
 
 
 class _Marker:
-    def __init__(self, key, default=None):
+    def __init__(self, key, default=None, description=None):
         self.key = key
         self.default = default
+        self.description = description
 
 
 class _Schema:
@@ -97,7 +98,7 @@ def _load_config_flow():
 
     probatio = types.ModuleType("probatio")
     probatio.Required = lambda key, default=None: _Marker(key, default)
-    probatio.Optional = lambda key, default=None: _Marker(key, default)
+    probatio.Optional = _Marker
     probatio.Schema = _Schema
     stub_modules = {
         "probatio": probatio,
@@ -145,6 +146,18 @@ class ProfileSelectorTests(unittest.TestCase):
         self.assertIsInstance(fields["reduced_motion"], selector_stubs.BooleanSelector)
         self.assertIsInstance(fields["intercom_camera"], selector_stubs.EntitySelector)
         self.assertEqual(fields["intercom_camera"].config.domain, "camera")
+
+    def test_intercom_camera_selection_can_be_cleared(self):
+        settings = {**config_flow.DEFAULTS, "intercom_camera": "camera.door"}
+        schema = config_flow._settings_schema(settings, required=True)
+        marker = next(marker for marker in schema.fields if marker.key == "intercom_camera")
+        self.assertIsNone(marker.default)
+        self.assertEqual(marker.description, {"suggested_value": "camera.door"})
+        self.assertEqual(config_flow._collect_settings({}, settings)["intercom_camera"], "")
+        self.assertEqual(
+            config_flow._collect_settings({"intercom_camera": "camera.other"}, settings)["intercom_camera"],
+            "camera.other",
+        )
 
     def test_palette_selectors_expose_only_the_five_supported_choices(self):
         schema = config_flow._settings_schema(config_flow.DEFAULTS, required=True)

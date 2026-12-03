@@ -1089,9 +1089,12 @@ def _settings_schema(
                 TextSelectorConfig(type=TextSelectorType.TEXT)
             )
         elif key == "intercom_camera":
-            # Optional by design: no implicit camera may gain microphone access.
-            fields.pop(marker, None)
-            marker = probatio.Optional(key, default=current.get(key, ""))
+            # A preset is only a suggestion. An empty default is rejected by
+            # EntitySelector, and a real default would undo clearing the field.
+            camera = current.get(key)
+            marker = probatio.Optional(
+                key, description={"suggested_value": camera} if camera else None
+            )
             fields[marker] = EntitySelector(EntitySelectorConfig(domain="camera"))
         elif type(DEFAULTS.get(key)) is bool:
             fields[marker] = BooleanSelector()
@@ -1267,6 +1270,9 @@ def _collect_settings(
             raise ValueError("Invalid advanced settings")
         result.update(advanced)
         return result
+
+    if "intercom_camera" not in user_input or user_input["intercom_camera"] is None:
+        result["intercom_camera"] = ""
 
     for key in ("favorites", "excluded_entities", "room_order"):
         if key not in user_input:
