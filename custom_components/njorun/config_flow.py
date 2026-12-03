@@ -195,6 +195,7 @@ class NjorunConfigFlow(ConfigFlow, domain=DOMAIN):
 
         Profiles are an advanced concept (settings several tablets share), so setup asks
         nothing: a default profile is created and tablets start in it.
+        Guard the integration entry here so tablet discovery can still open approval flows.
         """
         await self.async_set_unique_id(DOMAIN)
         self._abort_if_unique_id_configured()
