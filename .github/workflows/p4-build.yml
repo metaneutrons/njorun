@@ -12,6 +12,10 @@ on:
         description: Release version the firmware reports (NJORUN_VERSION); empty keeps the crate version
         type: string
         default: ""
+      qualify-recovery:
+        description: Compare clean recovery prototype builds and record the 16 MiB budget
+        type: boolean
+        default: false
     outputs:
       elf-sha256:
         description: SHA-256 of the firmware ELF that two clean builds produced
@@ -54,6 +58,29 @@ jobs:
         run: python3 scripts/ci/install-tools.py --manifest scripts/ci/firmware-tools.json
       - name: Check the OTA image fits its slot
         run: python3 scripts/ci/check-image-size.py
+      - name: Compare and measure two clean recovery prototype builds
+        if: inputs.qualify-recovery
+        run: |
+          root=target/build/p4-build/linux
+          target=riscv32imafc-esp-espidf
+          recovery="$root/cargo-recovery/$target/release/njorun-recovery-probe"
+          ./experiments/recovery-build/build.sh --clean
+          cp "$recovery" "$RUNNER_TEMP/njorun-recovery-first.elf"
+          ./experiments/recovery-build/build.sh --clean
+          cmp "$RUNNER_TEMP/njorun-recovery-first.elf" "$recovery"
+          git diff --exit-code -- experiments/recovery-build/components_esp32p4.lock
+          python3 experiments/recovery-build/measure.py \
+            --recovery-elf "$recovery" \
+            --main-elf "$root/cargo/$target/release/njorun-p4-smoke" \
+            --output "$root/recovery-budget.json"
+      - name: Keep the recovery budget report
+        if: inputs.qualify-recovery
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: recovery-budget
+          path: target/build/p4-build/linux/recovery-budget.json
+          if-no-files-found: error
+          retention-days: 7
       - name: List bootloader images the build produced
         run: find target/build/p4-build/linux -name 'bootloader*.bin' -print
       - name: Keep the build outputs for the release job

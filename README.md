@@ -44,6 +44,7 @@ port.
 | D1001 dashboard, commissioning and management | Implemented; physical bring-up and acceptance remain in progress |
 | D1001 media, microphone, speaker, live video and door intercom | Implemented in source; physical audio/video, AEC and real-camera qualification remain open |
 | Signed OTA and rollback | Implemented in the integration and firmware; the first signed release and physical rollback qualification remain open |
+| Recovery for smaller flash devices | Separate D1001 measurement prototype. Production boot and install behavior still require qualification |
 | Public release and HACS default listing | Not published |
 
 ## Interface
@@ -187,6 +188,8 @@ qualification; the emergency signal is not a certified fire alarm.
 The D1001 32 MiB flash layout uses two 15 MiB OTA slots and a 1.875 MiB asset partition
 (`d1001-32m-2xota15`). Migration from the earlier 14 MiB layout requires a full USB/factory
 reflash; see [asset migration](docs/assets.md#migration-from-the-14-mib-slot-layout).
+The [recovery prototype](experiments/recovery-build/README.md) measures a separate
+16 MiB layout. The standard D1001 build uses the 32 MiB layout.
 
 For a visual review, render the dashboard with fixture data. The PNGs cover
 rooms, favorites, mixed views, details, feedback, cached offline states, empty
