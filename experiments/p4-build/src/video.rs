@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use njorun_app_core::live::VideoStart;
 
-use crate::video_transport::{VideoReceiver, MAX_DATAGRAM_BYTES};
+use crate::video_transport::{MAX_DATAGRAM_BYTES, VideoReceiver};
 
 pub(crate) struct Client {
     socket: UdpSocket,

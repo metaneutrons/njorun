@@ -165,6 +165,8 @@ struct RawId {
     id: String,
 }
 
+// Serde generates an empty field enum when deserializing this empty object.
+#[allow(clippy::empty_enums)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawEmpty {}

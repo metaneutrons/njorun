@@ -2,7 +2,7 @@
 //! `AppCore`, turns taps into service calls and renders rooms and tiles into Slint.
 
 use std::collections::HashMap;
-use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel, sync_channel};
 use std::time::{Duration, Instant};
 
 use njorun_app_core::presentation::{

@@ -304,9 +304,7 @@ mod board {
     }
 
     pub fn asset_storage_init(initialize_migrated_partition: bool) -> Result<(), i32> {
-        let code = unsafe {
-            d1001::njorun_d1001_asset_storage_init(initialize_migrated_partition)
-        };
+        let code = unsafe { d1001::njorun_d1001_asset_storage_init(initialize_migrated_partition) };
         if code == 0 { Ok(()) } else { Err(code) }
     }
     pub fn asset_storage_available() -> bool {
@@ -388,11 +386,7 @@ mod board {
 
     pub fn audio_output_flush() -> Result<(), i32> {
         let result = unsafe { d1001::njorun_d1001_audio_output_flush() };
-        if result == 0 {
-            Ok(())
-        } else {
-            Err(result)
-        }
+        if result == 0 { Ok(()) } else { Err(result) }
     }
 
     pub fn audio_output_volume(percent: u8) -> Result<(), i32> {

@@ -1474,8 +1474,7 @@ fn tile_item(
         media_artist: media_artist.into(),
         artwork: media_card_image
             .filter(|(entity_id, _, _, _)| entity_id == &tile.entity_id)
-            .map(|(_, _, _, image)| image.clone())
-            .unwrap_or_default(),
+            .map_or_default(|(_, _, _, image)| image.clone()),
     }
 }
 

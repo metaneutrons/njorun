@@ -107,9 +107,7 @@ pub(crate) fn climate_data(tile: &EntityTile, german: bool) -> ClimateData {
             decimal(high, step, german)
         )
     } else {
-        target
-            .map(|value| format!("{} {unit}", decimal(value, step, german)))
-            .unwrap_or_default()
+        target.map_or_default(|value| format!("{} {unit}", decimal(value, step, german)))
     };
     let controls = controls::for_entity(tile, german);
     let set_temperature = controls
@@ -131,8 +129,7 @@ pub(crate) fn climate_data(tile: &EntityTile, german: bool) -> ClimateData {
     let mode = tile
         .state
         .as_ref()
-        .map(|state| climate_action(&state.state, german))
-        .unwrap_or_default();
+        .map_or_default(|state| climate_action(&state.state, german));
     let action = text_attribute(tile, "hvac_action");
     let action = if action.is_empty() {
         mode.clone()
@@ -140,12 +137,10 @@ pub(crate) fn climate_data(tile: &EntityTile, german: bool) -> ClimateData {
         climate_action(&action, german)
     };
     let humidity = numeric_attribute(tile, "current_humidity")
-        .map(|value| format!("{}%", decimal(value, 1.0, german)))
-        .unwrap_or_default();
+        .map_or_default(|value| format!("{}%", decimal(value, 1.0, german)));
     ClimateData {
         current: current
-            .map(|value| format!("{} {unit}", decimal(value, 0.1, german)))
-            .unwrap_or_default()
+            .map_or_default(|value| format!("{} {unit}", decimal(value, 0.1, german)))
             .into(),
         current_known: current.is_some(),
         current_value: current.unwrap_or(minimum) as f32,
@@ -792,25 +787,17 @@ pub(crate) fn render(ui: &MainWindow, tile: Option<&EntityTile>, german: bool) {
             )
     });
     ui.set_controls_available(enabled);
-    ui.set_climate_data(
-        tile.map(|tile| climate_data(tile, german))
-            .unwrap_or_default(),
-    );
+    ui.set_climate_data(tile.map_or_default(|tile| climate_data(tile, german)));
     ui.set_media_can_play(tile.is_some_and(|tile| {
         tile.domain == njorun_app_core::EntityDomain::MediaPlayer && controls::feature(tile, 512)
     }));
-    let specs = tile
-        .map(|tile| {
-            display_controls(tile, german)
-                .into_iter()
-                .filter(|spec| !redundant_visual_action(tile, spec))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    ui.set_entity_presentation(
-        tile.map(|tile| presentation_data(tile, german, &specs))
-            .unwrap_or_default(),
-    );
+    let specs = tile.map_or_default(|tile| {
+        display_controls(tile, german)
+            .into_iter()
+            .filter(|spec| !redundant_visual_action(tile, spec))
+            .collect::<Vec<_>>()
+    });
+    ui.set_entity_presentation(tile.map_or_default(|tile| presentation_data(tile, german, &specs)));
     if !ui.get_editing_controls() {
         let Some(tile) = tile else {
             ui.set_transport_controls(ModelRc::default());
@@ -875,8 +862,7 @@ fn player_data(ui: &MainWindow, tile: &EntityTile, now: f64) -> PlayerData {
             .iter()
             .find(|s| s.key == key)
             .cloned()
-            .map(|s| control(tile, s, ui.get_controls_available()))
-            .unwrap_or_default()
+            .map_or_default(|s| control(tile, s, ui.get_controls_available()))
     };
     let primary = ["media_pause", "media_play", "media_power_on", "media_stop"]
         .iter()
@@ -1013,8 +999,7 @@ pub(crate) fn render_media(ui: &MainWindow, tile: Option<&EntityTile>) {
         .map(|tile| njorun_app_core::media::view(tile, now));
     ui.set_player_data(
         tile.filter(|tile| tile.domain == njorun_app_core::EntityDomain::MediaPlayer)
-            .map(|tile| player_data(ui, tile, now))
-            .unwrap_or_default(),
+            .map_or_default(|tile| player_data(ui, tile, now)),
     );
     #[allow(clippy::cast_possible_truncation)]
     let position = media
@@ -1448,8 +1433,7 @@ fn bounded_title(title: &str, argument: &str) -> String {
                     .and_then(Value::as_str)
                     .map(str::to_owned)
             })
-            .map(|id| id.chars().take(255).collect())
-            .unwrap_or_default()
+            .map_or_default(|id| id.chars().take(255).collect())
     } else {
         title.chars().take(255).collect()
     }

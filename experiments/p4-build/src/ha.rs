@@ -141,15 +141,23 @@ pub(crate) enum Command {
     /// The UI shows the settings of this revision: acknowledge them to Home Assistant.
     SettingsApplied(u64),
     /// The outcome of a live command.
-    LiveDone { command_id: String, ok: bool },
+    LiveDone {
+        command_id: String,
+        ok: bool,
+    },
     /// Whether the UI admitted a Home Assistant notification.
     NotificationDone(NotificationReceipt),
     /// What the display shows now, for the telemetry.
     Backlight(njorun_app_core::live::Backlight),
     /// Fetch one picture from a camera entity.
-    FetchCamera { entity_id: String },
+    FetchCamera {
+        entity_id: String,
+    },
     /// Fetch a same-origin media thumbnail for one visible result row.
-    FetchThumbnail { index: usize, path: String },
+    FetchThumbnail {
+        index: usize,
+        path: String,
+    },
     /// Start or stop the profile's explicitly configured door intercom camera.
     Intercom(Option<bool>),
     StartVideo {

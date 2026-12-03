@@ -166,5 +166,5 @@ pub(super) fn render(ui: &MainWindow, center: &NotificationCenter) {
         ui.set_notices(ModelRc::new(VecModel::from(rows)));
     }
     ui.set_has_notice_preview(center.next().is_some());
-    ui.set_notice_preview(center.next().map(item).unwrap_or_default());
+    ui.set_notice_preview(center.next().map_or_default(item));
 }

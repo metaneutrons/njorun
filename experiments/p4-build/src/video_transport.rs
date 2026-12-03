@@ -1,8 +1,8 @@
 //! Bounded, authenticated JPEG datagrams for live camera preview.
 
 use chacha20poly1305::{
-    aead::{AeadInPlace, KeyInit},
     ChaCha20Poly1305, Nonce, Tag,
+    aead::{AeadInPlace, KeyInit},
 };
 
 const MAGIC: &[u8; 4] = b"NJV1";
@@ -159,9 +159,9 @@ fn make_nonce(kind: u8, counter: u32, index: u16) -> [u8; 12] {
 
 #[cfg(test)]
 mod tests {
-    use chacha20poly1305::{aead::AeadInPlace, ChaCha20Poly1305, KeyInit, Nonce};
+    use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce, aead::AeadInPlace};
 
-    use super::{make_header, make_nonce, VideoReceiver, MAX_DATAGRAM_BYTES};
+    use super::{MAX_DATAGRAM_BYTES, VideoReceiver, make_header, make_nonce};
 
     fn fragment(key: &[u8; 32], frame: u32, index: u16, count: u16, data: &[u8]) -> Vec<u8> {
         let header = make_header(2, frame, index, count);
@@ -210,9 +210,11 @@ mod tests {
         let first = vec![0x11; 1_100];
         let second = vec![0x22; 1_100];
         let final_chunk = b"jpeg-tail";
-        assert!(receiver
-            .receive(&fragment(&key, 4, 2, 3, final_chunk))
-            .is_none());
+        assert!(
+            receiver
+                .receive(&fragment(&key, 4, 2, 3, final_chunk))
+                .is_none()
+        );
         let first_packet = fragment(&key, 4, 0, 3, &first);
         assert!(receiver.receive(&first_packet).is_none());
         assert!(receiver.receive(&first_packet).is_none());
@@ -231,18 +233,24 @@ mod tests {
     fn higher_frame_discards_incomplete_and_malformed_packets_are_bounded() {
         let key = [0x27; 32];
         let mut receiver = VideoReceiver::new(key);
-        assert!(receiver
-            .receive(&fragment(&key, 10, 0, 2, &vec![1; 1_100]))
-            .is_none());
-        assert!(receiver
-            .receive(&fragment(&key, 11, 0, 1, b"new frame"))
-            .is_some());
+        assert!(
+            receiver
+                .receive(&fragment(&key, 10, 0, 2, &vec![1; 1_100]))
+                .is_none()
+        );
+        assert!(
+            receiver
+                .receive(&fragment(&key, 11, 0, 1, b"new frame"))
+                .is_some()
+        );
         assert!(receiver.receive(&vec![0; MAX_DATAGRAM_BYTES + 1]).is_none());
         let mut tampered = fragment(&key, 12, 0, 1, b"frame");
         tampered[13] ^= 1;
         assert!(receiver.receive(&tampered).is_none());
-        assert!(receiver
-            .receive(&fragment(&key, 10, 1, 2, b"stale"))
-            .is_none());
+        assert!(
+            receiver
+                .receive(&fragment(&key, 10, 1, 2, b"stale"))
+                .is_none()
+        );
     }
 }
