@@ -1742,8 +1742,7 @@ fn response_rows(value: &Value, label: &str, rows: &mut Vec<ResultItem>, depth: 
             .get("lu")
             .or_else(|| value.get("lc"))
             .and_then(Value::as_f64)
-            .map(|value| njorun_app_core::presentation::unix_timestamp(value as i64))
-            .unwrap_or_default();
+            .map_or_default(|value| njorun_app_core::presentation::unix_timestamp(value as i64));
         rows.push(ResultItem {
             title: state.into(),
             subtitle: timestamp.into(),
