@@ -39,7 +39,8 @@ for name in filter(None, files):
                      "experiments/recovery-build/components/recovery/")
     unqualified_native = (
         path.suffix in {".c", ".cpp"} and not name.startswith(p4_components)
-    ) or (path.suffix == ".slint" and not name.startswith("crates/simulator/ui/"))
+    ) or (path.suffix == ".slint" and not name.startswith(
+        ("crates/simulator/ui/", "crates/simulator/tests/fixtures/")))
     unqualified_rust = path.suffix == ".rs" and not name.startswith(
         (*host_components, "experiments/p4-build/", "experiments/recovery-build/"))
     unqualified_manifest = path.name == "Cargo.toml" and name not in {

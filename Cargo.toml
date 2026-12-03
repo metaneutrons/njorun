@@ -23,3 +23,7 @@ cargo = { level = "warn", priority = -1 }
 # Upstream crates (Slint, rustls, sha2/digest generations) still pull in two versions of
 # several crates. cargo-deny reports the duplicates; remove this allowance when they unify.
 multiple_crate_versions = "allow"
+
+# Exercise the same bitmap resource compiler in the firmware and host qualification.
+[patch.crates-io]
+i-slint-compiler = { path = "experiments/p4-build/vendor/i-slint-compiler" }

@@ -6086,6 +6086,69 @@ fn embedded_file_tokens(path: &str) -> TokenStream {
     }
 }
 
+/// Pack identical pixels, not individual channels, so solid RGBA colours compress too.
+/// A clear high bit denotes 1..128 literal pixels. A set high bit denotes 3..130 copies.
+#[cfg(feature = "renderer-software")]
+fn pack_brand_texture(
+    path: Option<&str>,
+    data: &[u8],
+    format: &crate::embedded_resources::PixelFormat,
+) -> Option<(Vec<u8>, usize)> {
+    use crate::embedded_resources::PixelFormat;
+
+    if std::env::var_os("NJORUN_BRAND_RAW").is_some_and(|value| value == "1") {
+        return None;
+    }
+    let path = path?.replace('\\', "/");
+    if ![
+        "/assets/brand/mark.svg",
+        "/assets/brand/wordmark-light.svg",
+        "/assets/brand/wordmark-dark.svg",
+    ]
+    .iter()
+    .any(|suffix| path.ends_with(suffix))
+    {
+        return None;
+    }
+    let stride = match format {
+        PixelFormat::Rgb => 3,
+        PixelFormat::Rgba | PixelFormat::RgbaPremultiplied => 4,
+        PixelFormat::AlphaMap(_) => 1,
+    };
+    if data.is_empty() || data.len() % stride != 0 || data.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    let pixels = data.len() / stride;
+    let pixel = |position: usize| &data[position * stride..(position + 1) * stride];
+    let run = |position: usize| {
+        let value = pixel(position);
+        let mut count = 1;
+        while count < 130 && position + count < pixels && pixel(position + count) == value {
+            count += 1;
+        }
+        count
+    };
+    let mut packed = Vec::new();
+    let mut position = 0;
+    while position < pixels {
+        let count = run(position);
+        if count >= 3 {
+            packed.push(128 + (count - 3) as u8);
+            packed.extend_from_slice(pixel(position));
+            position += count;
+        } else {
+            let start = position;
+            position += 1;
+            while position < pixels && position - start < 128 && run(position) < 3 {
+                position += 1;
+            }
+            packed.push((position - start - 1) as u8);
+            packed.extend_from_slice(&data[start * stride..position * stride]);
+        }
+    }
+    (packed.len() < data.len()).then_some((packed, stride))
+}
+
 fn generate_resources(doc: &Document) -> Vec<TokenStream> {
     #[cfg(feature = "renderer-software")]
     let link_section = std::env::var("SLINT_ASSET_SECTION")
@@ -6128,25 +6191,75 @@ fn generate_resources(doc: &Document) -> Vec<TokenStream> {
                     };
                     let symbol_data = format_ident!("SLINT_EMBEDDED_RESOURCE_{}_DATA", resource_id);
                     let data_size = data.len();
-                    quote!(
-                        #link_section
-                        // (the second array is to ensure alignment)
-                        static #symbol_data : ([u8; #data_size], [u32;0])= ([#(#data),*], []);
-                        #link_section
-                        static #symbol: sp::StaticTextures = sp::StaticTextures{
-                            size: sp::IntSize::new(#width as _, #height as _),
-                            original_size: sp::IntSize::new(#unscaled_width as _, #unscaled_height as _),
-                            data: sp::Slice::from_slice(&#symbol_data.0),
-                            textures: sp::Slice::from_slice(&[
-                                sp::StaticTexture {
-                                    rect: sp::euclid::rect(#r_x as _, #r_y as _, #r_w as _, #r_h as _),
-                                    format: #format,
-                                    color: #color,
-                                    index: 0,
+                    let compressed = pack_brand_texture(er.path.as_deref(), data, format);
+                    let symbol_textures = format_ident!("SLINT_EMBEDDED_RESOURCE_{}_TEXTURES", resource_id);
+                    let texture_table = quote!(static #symbol_textures: [sp::StaticTexture; 1] = [sp::StaticTexture {
+                        rect: sp::euclid::rect(#r_x as _, #r_y as _, #r_w as _, #r_h as _),
+                        format: #format, color: #color, index: 0,
+                    }];);
+                    let data_reference = if compressed.is_some() { quote!(decoded) } else { quote!(&#symbol_data.0) };
+                    let texture = quote!(sp::StaticTextures {
+                        size: sp::IntSize::new(#width as _, #height as _),
+                        original_size: sp::IntSize::new(#unscaled_width as _, #unscaled_height as _),
+                        data: sp::Slice::from_slice(#data_reference),
+                        textures: sp::Slice::from_slice(&#symbol_textures),
+                    });
+                    if let Some((packed, stride)) = compressed {
+                        let packed_size = packed.len();
+                        let words = data_size.div_ceil(4);
+                        quote!(
+                            #link_section
+                            static #symbol_data: [u8; #packed_size] = [#(#packed),*];
+                            #texture_table
+                            // The cache is mutable runtime state, so never put it into the
+                            // caller's read-only SLINT_ASSET_SECTION. One allocation per image.
+                            static #symbol: ::std::sync::LazyLock<sp::StaticTextures> = ::std::sync::LazyLock::new(|| {
+                                let mut storage = ::std::vec::Vec::<u32>::new();
+                                if storage.try_reserve_exact(#words).is_err() {
+                                    return sp::StaticTextures {
+                                        size: sp::IntSize::new(0,0), original_size: sp::IntSize::new(0,0),
+                                        data: sp::Slice::from_slice(&[]), textures: sp::Slice::from_slice(&[]),
+                                    };
                                 }
-                            ])
-                        };
-                    )
+                                storage.resize(#words, 0);
+                                // SAFETY: initialized u32 storage provides four-byte alignment,
+                                // and the exact decoded byte range is within its allocation.
+                                let output = unsafe { ::std::slice::from_raw_parts_mut(storage.as_mut_ptr().cast::<u8>(), #data_size) };
+                                let (mut input, mut written) = (0usize,0usize);
+                                while input < #packed_size {
+                                    let token = #symbol_data[input]; input += 1;
+                                    let count = usize::from(token & 127) + if token & 128 == 0 { 1 } else { 3 };
+                                    let end = written + count * #stride;
+                                    assert!(end <= #data_size, "invalid embedded brand texture length");
+                                    if token & 128 == 0 {
+                                        let next = input + count * #stride;
+                                        output[written..end].copy_from_slice(&#symbol_data[input..next]); input = next;
+                                    } else {
+                                        let next = input + #stride;
+                                        for pixel in output[written..end].chunks_exact_mut(#stride) {
+                                            pixel.copy_from_slice(&#symbol_data[input..next]);
+                                        }
+                                        input = next;
+                                    }
+                                    written = end;
+                                }
+                                assert_eq!(written, #data_size, "incomplete embedded brand texture");
+                                let storage = ::std::boxed::Box::leak(storage.into_boxed_slice());
+                                // SAFETY: the immutable decoded pixels live with the process;
+                                // StaticTextures requires 'static aligned backing memory.
+                                let decoded = unsafe { ::std::slice::from_raw_parts(storage.as_ptr().cast::<u8>(), #data_size) };
+                                #texture
+                            });
+                        )
+                    } else {
+                        quote!(
+                            #link_section
+                            static #symbol_data : ([u8; #data_size], [u32;0])= ([#(#data),*], []);
+                            #texture_table
+                            #link_section
+                            static #symbol: sp::StaticTextures = #texture;
+                        )
+                    }
                 },
                 #[cfg(feature = "renderer-software")]
                 crate::embedded_resources::EmbeddedResourcesKind::BitmapFontData(crate::embedded_resources::BitmapFont { family_name, character_map, units_per_em, ascent, descent, x_height, cap_height, glyphs, weight, italic, sdf }) => {

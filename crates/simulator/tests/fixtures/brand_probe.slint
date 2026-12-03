@@ -1,0 +1,8 @@
+export component BrandProbe inherits Window {
+    width: 1080px; height: 600px;
+    in property <bool> light: false;
+    background: root.light ? #ffffff : #0c1d27;
+    Image { x: 0px; y: root.height * 0.2; width: root.width * 320 / 1080; height: root.height * 320 / 600; source: @image-url("../../../../assets/brand/mark.svg"); image-fit: contain; }
+    Image { x: root.width * 320 / 1080; y: 0px; width: root.width * 760 / 1080; height: root.height * 280 / 600; source: @image-url("../../../../assets/brand/wordmark-light.svg"); image-fit: contain; }
+    Image { x: root.width * 320 / 1080; y: root.height / 2; width: root.width * 760 / 1080; height: root.height * 280 / 600; source: @image-url("../../../../assets/brand/wordmark-dark.svg"); image-fit: contain; }
+}

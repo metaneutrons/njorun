@@ -46,7 +46,7 @@ impl Texture {
 }
 
 #[cfg(feature = "renderer-software")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct BitmapGlyph {
     pub x: i16,
     pub y: i16,
@@ -58,21 +58,21 @@ pub struct BitmapGlyph {
 }
 
 #[cfg(feature = "renderer-software")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BitmapGlyphs {
     pub pixel_size: i16,
     pub glyph_data: Vec<BitmapGlyph>,
 }
 
 #[cfg(feature = "renderer-software")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CharacterMapEntry {
     pub code_point: char,
     pub glyph_index: u16,
 }
 
 #[cfg(feature = "renderer-software")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BitmapFont {
     pub family_name: String,
     /// map of available glyphs, sorted by char

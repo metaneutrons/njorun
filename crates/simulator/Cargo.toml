@@ -38,6 +38,7 @@ png = "=0.18.1"
 
 [features]
 qualification = []
+embedded-resources = []
 
 [[example]]
 name = "demo"
@@ -58,3 +59,11 @@ required-features = ["qualification"]
 [[test]]
 name = "native_interactions"
 required-features = ["qualification"]
+
+[[test]]
+name = "embedded_fonts"
+required-features = ["embedded-resources"]
+
+[[test]]
+name = "embedded_brand"
+required-features = ["embedded-resources"]

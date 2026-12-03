@@ -163,12 +163,41 @@ python3 scripts/ci/check-image-size.py \
   --elf target/build/p4-build/cargo/riscv32imafc-esp-espidf/release/njorun-p4-smoke
 ```
 
-The 16 November 2026 Darwin build uses layout `d1001-32m-2xota15`: two
-15,728,640-byte slots. The measured application is 14,630,480 bytes, leaving
-1,098,160 bytes (6.98%) in each slot. This supersedes the 14 MiB layout of
-11 November. The second slot now starts at `0xf20000`; assets start at `0x1e20000`
-and occupy `0x1e0000` bytes. See [asset migration](../../docs/assets.md#migration-from-the-14-mib-slot-layout)
+The D1001 uses layout `d1001-32m-2xota15` with two 15,728,640-byte slots. The
+second slot starts at `0xf20000`. Assets start at `0x1e20000` and occupy `0x1e0000`
+bytes. See [asset migration](../../docs/assets.md#migration-from-the-14-mib-slot-layout)
 for the required USB migration and asset reinitialization.
+
+## Firmware size and embedded resources
+
+The release profile uses size optimization and fat link-time optimization.
+ESP-IDF, the software renderer, the JPEG decoder and the ChaCha20 and Poly1305
+implementations keep their speed profiles.
+
+The December 2026 macOS cross-build exports a 9,976,432-byte application, down
+from 14,472,192 bytes on the previous profile. This leaves 5,752,208 bytes per
+15 MiB slot. The proposed 16 MiB layout with two 2 MiB recovery slots leaves
+509,328 bytes of reserve after accounting for the existing 1.875 MiB asset
+partition. The 16 MiB boot and installer work is tracked in
+[issue #132](https://github.com/metaneutrons/njorun/issues/132).
+
+The [vendored compiler](vendor/README.md) shares identical font records and embeds
+the intended Regular, Medium and SemiBold bitmaps. Logo textures use lossless
+pixel-run encoding and are cached when first displayed. The three decoded
+logos occupy up to 1,396,800 bytes of heap plus allocator metadata, with PSRAM
+preferred by the D1001 allocator. The fixture tests verify the three font weights
+and compare all logo pixels against uncompressed renders in both themes and at
+two scales.
+
+```sh
+cargo test -p njorun-simulator --features qualification,embedded-resources \
+  --test embedded_brand --test embedded_fonts --test native_interactions --locked
+```
+
+The [recovery measurement probe](../recovery-build/README.md) prints a separate
+main-image and asset budget for the proposed 16 MiB layout. Device qualification
+covers cold start, display timing, memory during theme changes, and live media
+playback on the exact candidate build.
 
 ## Artifact limits
 

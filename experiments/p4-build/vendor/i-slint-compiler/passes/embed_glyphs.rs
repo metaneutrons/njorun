@@ -28,7 +28,9 @@ struct Font {
 #[cfg(feature = "renderer-software")]
 pub struct FontCollection {
     pub collection: sharedfontique::Collection,
-    pub custom_font_paths: HashMap<fontique::FamilyId, std::path::PathBuf>,
+    // A family can contain multiple imported faces. Preserve the actual blob and
+    // collection index, otherwise a later SemiBold import replaces Regular's path.
+    pub custom_font_paths: HashMap<(u64, u32), std::path::PathBuf>,
     pub custom_fonts: BTreeMap<std::path::PathBuf, fontique::QueryFont>,
 }
 
@@ -78,7 +80,7 @@ pub fn shared_font_collection(
                     .first()
                     .and_then(|(id, infos)| collection.get_font_for_info(*id, infos.first()?))
                 {
-                    custom_font_paths.insert(font.family.0, path.clone());
+                    custom_font_paths.insert((font.blob.id(), font.index), path.clone());
                     custom_font_map.insert(path, font);
                 }
             }
@@ -225,9 +227,9 @@ pub fn embed_glyphs(
                 Some(query_font) => {
                     if let Some(font_info) = collection
                         .family(query_font.family.0)
-                        .and_then(|family_info| family_info.fonts().first().cloned())
+                        .and_then(|family_info| family_info.fonts().get(query_font.family.1).cloned())
                     {
-                        let path = if let Some(path) = font_paths.get(&query_font.family.0) {
+                        let path = if let Some(path) = font_paths.get(&(query_font.blob.id(), query_font.index)) {
                             path.clone()
                         } else {
                             match &font_info.source().kind {
@@ -243,7 +245,7 @@ pub fn embed_glyphs(
                                 }
                             }
                         };
-                        font_paths.insert(query_font.family.0, path.clone());
+                        font_paths.insert((query_font.blob.id(), query_font.index), path.clone());
                         default_fonts.push((path.clone(), query_font));
                     }
                 }
@@ -258,6 +260,16 @@ pub fn embed_glyphs(
     }
 
     let register_embedded_font = |path: &std::path::Path, embedded_bitmap_font: BitmapFont| {
+        // Omit only fonts with identical metadata and glyph bytes, including weight,
+        // coverage and all sizes. Every exported root registers the first instance.
+        if doc.embedded_file_resources.borrow().iter_enumerated().any(|(_, resource)| {
+                matches!(&resource.kind,
+                    crate::embedded_resources::EmbeddedResourcesKind::BitmapFontData(existing)
+                    if existing == &embedded_bitmap_font)
+            })
+        {
+            return;
+        }
         let resource_id = doc.embedded_file_resources.borrow_mut().push_and_get_key(
             crate::embedded_resources::EmbeddedResources {
                 path: Some(path.to_string_lossy().as_ref().into()),

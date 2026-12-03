@@ -39,14 +39,30 @@ slint-build = "=1.18.1"
 [lints.rust]
 unsafe_code = "deny"
 
-# Slint 1.18.1 embeds glyphs in HashSet order, so builds with bundled fonts are
-# not reproducible. This compiler copy applies slint-ui/slint#13738 (stable order).
-# Remove it once the fix is present in the pinned Slint.
+# Pinned Slint compiler corrections shared with the host qualification build.
+# See vendor/README.md for the scope of each patch.
 [patch.crates-io]
 i-slint-compiler = { path = "vendor/i-slint-compiler" }
 
-# Keep the shared Slint UI and codecs within the 15 MiB OTA slots without
-# reducing runtime optimization or consuming the user asset partition.
+# Optimize the shared UI and firmware for flash size. Preserve speed optimization
+# for the ESP-IDF runtime, per-pixel rendering, JPEG decoding and media packets.
 [profile.release]
-lto = "thin"
+opt-level = "s"
+lto = "fat"
 codegen-units = 1
+
+# esp-idf-sys also uses OPT_LEVEL to select the ESP-IDF C compiler profile.
+[profile.release.package.esp-idf-sys]
+opt-level = 3
+
+[profile.release.package.i-slint-renderer-software]
+opt-level = 3
+
+[profile.release.package.jpeg-decoder]
+opt-level = 3
+
+[profile.release.package.chacha20]
+opt-level = 3
+
+[profile.release.package.poly1305]
+opt-level = 3
